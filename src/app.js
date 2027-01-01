@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const cv = $('cv'), g = cv.getContext('2d');
 const KEY = 'blockmesh-studio-project';
 let m, tool = 'select', sel = null, view = { x: 0.5, y: 0.5, s: 300 };
-let undo = [], redo = [], drag = null, pending = [], ringStart = null, mouse = null, clip = null, hover = false, report = { errors: [], warnings: [] };
+let undo = [], redo = [], drag = null, pending = [], ringStart = null, mouse = null, clip = null, tab = 'shape', hover = false, report = { errors: [], warnings: [] };
 
 const view3d = BMView3D($('cv3'), () => m, () => !report.errors.length);
 
@@ -28,7 +28,7 @@ function cleanSelection() {
 function refresh() {
   cleanSelection();
   report = BM.validate(m);
-  renderSide(); draw(); store(); view3d.update();
+  renderSide(); renderLegend(); draw(); store(); view3d.update();
   $('bUndo').disabled = !undo.length; $('bRedo').disabled = !redo.length;
   const e = report.errors.length, w = report.warnings.length;
   $('status').textContent = e ? `${e} error(s)` : w ? `Exportable, ${w} warning(s)` : 'Ready to export';
@@ -70,6 +70,8 @@ function snapped(w) {
 }
 
 /* ---------- drawing ---------- */
+const PATCH_COLOURS = ['#1f77d0', '#d1495b', '#2a9d5c', '#8e5bd0', '#c77d08', '#0f93a8', '#b0478f', '#6b7a1f'];
+const patchColour = name => PATCH_COLOURS[Math.max(0, m.patches.findIndex(p => p.name === name)) % PATCH_COLOURS.length];
 const zoneColour = (z, a) => `hsla(${[30, 140, 275, 190, 340, 80][Math.max(0, Object.keys(m.zones).indexOf(z)) % 6]},65%,50%,${a})`;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 function path(pts, move) { pts.forEach((p, i) => { const s = toScreen(p); if (i === 0 && move) g.moveTo(s.x, s.y); else g.lineTo(s.x, s.y); }); }
@@ -127,17 +129,22 @@ function draw() {
   for (const [k, list] of use) {
     const [a, b] = BM.ends(k), pts = BM.samples(m, a, b, 64), outer = list.length === 1;
     g.beginPath(); path(pts, true);
-    g.strokeStyle = selKeys.has(k) ? C.sel : C.ink; g.lineWidth = selKeys.has(k) ? 4 : outer ? 2 : 1; g.stroke();
+    const own = m.boundary[k];
+    g.strokeStyle = selKeys.has(k) ? C.sel : own ? patchColour(own) : C.ink; g.lineWidth = selKeys.has(k) || own ? 4 : outer ? 2 : 1; g.stroke();
     if (linked.has(k) && !selKeys.has(k)) { g.setLineDash([6, 4]); g.strokeStyle = C.sel; g.lineWidth = 3; g.stroke(); g.setLineDash([]); }
     if (m.baffles[k]) { g.beginPath(); path(pts, true); g.strokeStyle = C.bad; g.lineWidth = 4; g.stroke(); }
     const tag = m.boundary[k] || m.baffles[k];
     const mid = toScreen(along(pts, 0.5)), label = (tag ? tag + ' · ' : '') + m.edges[k].n;
     g.font = '12px system-ui'; const tw = g.measureText(label).width;
+    const first = toScreen(pts[0]), last = toScreen(pts[pts.length - 1]);
+    if (Math.hypot(last.x - first.x, last.y - first.y) < tw + 22 && !selKeys.has(k) && !linked.has(k)) continue; // no room: zoom in or select to see it
     g.fillStyle = C.panel; g.fillRect(mid.x - tw / 2 - 3, mid.y - 8, tw + 6, 16);
-    g.fillStyle = m.boundary[k] ? C.acc : C.dim; g.textAlign = 'center'; g.fillText(label, mid.x, mid.y + 4); g.textAlign = 'left';
+    g.fillStyle = m.boundary[k] ? patchColour(m.boundary[k]) : C.dim; g.textAlign = 'center'; g.fillText(label, mid.x, mid.y + 4); g.textAlign = 'left';
   }
   m.blocks.forEach((b, i) => {
-    const c = toScreen(BM.centre(m, b, BM.pmap(m)));
+    const c = toScreen(BM.centre(m, b, BM.pmap(m))), corners = b.v.map(id => toScreen(BM.pmap(m).get(id)));
+    const span = Math.max(Math.abs(corners[2].x - corners[0].x), Math.abs(corners[2].y - corners[0].y), Math.abs(corners[3].x - corners[1].x), Math.abs(corners[3].y - corners[1].y));
+    if (span < 44) return;
     g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.fillText('B' + i + (b.zone ? ' · ' + b.zone : ''), c.x, c.y + 4); g.textAlign = 'left';
   });
   if (sel && sel.type === 'objects') for (const k of BM.outlineKeys(m, sel.ids)) {
@@ -153,6 +160,8 @@ function draw() {
     g.closePath(); g.fillStyle = C.sel; g.fill();
   }
   for (const k of selKeys) { const c = m.edges[k].curve; if (c) c.pts.forEach(p => { dot(p, 6, C.sel); dot(p, 2.5, C.panel); }); }
+
+  for (const k of handles()) { g.fillStyle = C.panel; g.strokeStyle = C.sel; g.lineWidth = 2; g.fillRect(k.sx - 4, k.sy - 4, 8, 8); g.strokeRect(k.sx - 4, k.sy - 4, 8, 8); }
 
   // drawing previews
   g.strokeStyle = C.sel; g.lineWidth = 2; g.setLineDash([5, 4]);
@@ -284,12 +293,81 @@ function deleteSelection() {
   if (sel && sel.type === 'block') commit(() => { BM.removeBlock(m, sel.id); });
   else if (sel && sel.type === 'objects') commit(() => { BM.removeBlocks(m, sel.ids); });
 }
+/* Exact position and size, rotation and mirroring. */
+function sizeControls() {
+  const ids = selectedBlocks(), b = BM.bounds(m, ids), w = b.x1 - b.x0, h = b.y1 - b.y0, locked = BM.hasCurves(m, ids);
+  const short = v => +v.toPrecision(8);
+  const field = (label, value, apply) => row(label, numberInput(short(value), apply));
+  const resize = (sx, sy) => BM.scaleObjects(m, ids, b.x0, b.y0, locked ? (sx !== 1 ? sx : sy) : sx, locked ? (sx !== 1 ? sx : sy) : sy);
+  return el('div', {},
+    field('Left x', b.x0, v => BM.transformObjects(m, ids, (x, y) => [x + v - b.x0, y])),
+    field(m.mode === 'axi' ? 'Bottom r' : 'Bottom y', b.y0, v => BM.transformObjects(m, ids, (x, y) => [x, y + v - b.y0])),
+    field('Width', w, v => resize(v / w, 1)), field('Height', h, v => resize(1, v / h)),
+    locked ? el('p', { className: 'note' }, 'Curved shapes keep their proportions.') : null,
+    field('Rotate by (°)', 0, v => { if (v) BM.rotateObjects(m, ids, v); }),
+    el('div', { className: 'actions' },
+      el('button', { onclick: () => commit(() => BM.rotateObjects(m, ids, 90)) }, 'Rotate 90°'),
+      el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, true)) }, 'Mirror ↔'),
+      el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, false)) }, 'Mirror ↕')));
+}
+
+/* ---------- resize handles and right-click menu ---------- */
+const HANDLE = 13; // px outside the corner, clear of the vertex dots
+function handles() {
+  const ids = selectedBlocks();
+  if (tool !== 'select' || !ids.length) return [];
+  const b = BM.bounds(m, ids);
+  return [[b.x0, b.y0, -1, 1], [b.x1, b.y0, 1, 1], [b.x1, b.y1, 1, -1], [b.x0, b.y1, -1, -1]].map(([x, y, ox, oy]) => {
+    const p = toScreen({ x, y });
+    return { x, y, sx: p.x + ox * HANDLE, sy: p.y + oy * HANDLE, off: { x: ox * HANDLE / view.s, y: -oy * HANDLE / view.s },
+      anchor: { x: x === b.x0 ? b.x1 : b.x0, y: y === b.y0 ? b.y1 : b.y0 } };
+  });
+}
+function resizeTo(d, shift) {
+  const target = snapped({ x: mouse.x - d.h.off.x, y: mouse.y - d.h.off.y });
+  let sx = (target.x - d.h.anchor.x) / (d.h.x - d.h.anchor.x), sy = (target.y - d.h.anchor.y) / (d.h.y - d.h.anchor.y);
+  m = JSON.parse(d.before);
+  if (d.locked || shift) sx = sy = Math.max(sx, sy);
+  if (sx > 0.02 && sy > 0.02) BM.scaleObjects(m, d.ids, d.h.anchor.x, d.h.anchor.y, sx, sy);
+  report = BM.validate(m);
+}
+function closeMenu() { $('menu').hidden = true; }
+function openMenu(s) {
+  const h = pick(s);
+  if (h && (h.type === 'block' || h.type === 'edge')) {
+    const already = h.type === 'block' ? selectedBlocks().includes(h.id) : sel && sel.type === 'edge' && sel.keys.includes(h.key);
+    if (!already) { sel = h.type === 'block' ? { type: 'block', id: h.id } : { type: 'edge', keys: [h.key] }; refresh(); }
+  }
+  const items = [], add = (label, fn, off) => items.push(el('button', { role: 'menuitem', disabled: off || null, onclick: () => { closeMenu(); fn(); } }, label));
+  const blocks = selectedBlocks();
+  const edges = sel && sel.type === 'edge' ? sel.keys : blocks.length ? BM.outlineKeys(m, sel.type === 'block' ? BM.objectBlocks(m, blocks).map(b => b.id) : blocks) : [];
+  if (blocks.length) {
+    add('Copy', copySelection); add('Duplicate', duplicate);
+    add('Group', groupSelection); add('Ungroup', ungroupSelection, !BM.objectBlocks(m, blocks).some(b => b.group));
+    add('Rotate 90°', () => commit(() => BM.rotateObjects(m, blocks, 90)));
+    add('Mirror ↔', () => commit(() => BM.mirrorObjects(m, blocks, true)));
+    add('Mirror ↕', () => commit(() => BM.mirrorObjects(m, blocks, false)));
+    add('Delete', deleteSelection);
+  }
+  add('Paste', () => paste(toWorld(s)), !clip);
+  if (edges.length) {
+    items.push(el('div', { className: 'menuhead' }, blocks.length ? 'Patch for the outline' : 'Patch'));
+    const assign = name => commit(() => { const use = BM.edgeUse(m), n = name || newPatch(); edges.forEach(k => { if (use.get(k).length === 1) m.boundary[k] = n; }); });
+    m.patches.forEach(p => add(p.name + ' (' + p.type + ')', () => assign(p.name)));
+    add('New patch', () => assign(null));
+  }
+  const menu = $('menu'); menu.replaceChildren(...items); menu.hidden = false;
+  const box = $('wrap');
+  menu.style.left = Math.max(0, Math.min(s.x, box.clientWidth - menu.offsetWidth - 4)) + 'px';
+  menu.style.top = Math.max(0, Math.min(s.y, box.clientHeight - menu.offsetHeight - 4)) + 'px';
+}
+
 function objectButtons() {
   const button = (text, title, onclick, disabled) => el('button', { title, onclick, disabled: disabled || null }, text);
   const grouped = BM.objectBlocks(m, selectedBlocks()).some(b => b.group);
   return el('div', { className: 'actions' },
     button('Copy', 'Ctrl+C', copySelection), button('Paste', 'Ctrl+V', () => paste(null), !clip), button('Duplicate', 'Ctrl+D', duplicate),
-    button('Group', 'Ctrl+G', groupSelection), button('Ungroup', 'Ctrl+Shift+G', ungroupSelection, !grouped));
+    button('Group', 'Ctrl+G', groupSelection), button('Ungroup', 'Ctrl+Shift+G', ungroupSelection, !grouped), sizeControls());
 }
 function radiusTo(c, w) {
   const d = Math.hypot(w.x - c.x, w.y - c.y), s = parseFloat($('snap').value);
@@ -303,13 +381,20 @@ function makeShape(add, failure) {
     keys = add();
     if (keys) sel = { type: 'objects', ids: m.blocks.slice(before).map(b => b.id) };
   });
-  if (keys) $('side').scrollTop = 0; // show the patch chooser
   if (!keys && failure) alertLine(failure);
 }
 cv.addEventListener('pointerdown', e => {
+  closeMenu();
+  const grip = e.button === 0 && handles().find(k => Math.hypot(k.sx - pos(e).x, k.sy - pos(e).y) < 8);
+  if (grip) {
+    cv.setPointerCapture(e.pointerId);
+    drag = { type: 'resize', h: grip, ids: selectedBlocks().slice(), before: snapshot(), locked: BM.hasCurves(m, selectedBlocks()) };
+    return;
+  }
+  if (e.button === 0 && tool === 'select' && tab !== 'mesh' && pick(pos(e))) tab = 'shape';
   cv.focus(); cv.setPointerCapture(e.pointerId);
   const s = pos(e), w = toWorld(s); mouse = w;
-  if (e.button === 1 || e.button === 2) { drag = { type: 'pan', s, v: { ...view } }; return; }
+  if (e.button === 1 || e.button === 2) { drag = { type: 'pan', s, v: { ...view }, menu: e.button === 2 }; return; }
   if (tool === 'rect') { const a = snapped(w); drag = { type: 'rect', a, b: a }; }
   else if (tool === 'circle') { const a = snapped(w); drag = { type: 'circle', a, r: 0 }; }
   else if (tool === 'ring') {
@@ -366,6 +451,7 @@ cv.addEventListener('pointermove', e => {
     else if (drag.type === 'extrude') drag.to = mouse;
     else if (drag.type === 'object') moveObject(drag, s);
     else if (drag.type === 'box') drag.b = mouse;
+    else if (drag.type === 'resize') resizeTo(drag, e.shiftKey);
     else if (drag.type === 'point') {
       if (drag.moved || Math.hypot(s.x - drag.s.x, s.y - drag.s.y) > 3) {
         drag.moved = true;
@@ -382,6 +468,8 @@ cv.addEventListener('pointerup', e => {
   const keepTool = e.shiftKey;
   const d = drag; drag = null;
   if (!d) return;
+  if (d.menu && Math.hypot(pos(e).x - d.s.x, pos(e).y - d.s.y) <= 3) { openMenu(d.s); draw(); return; }
+  if (d.type === 'resize') { if (snapshot() !== d.before) remember(d.before); refresh(); return; }
   if (d.type === 'object') {
     if (!d.moved) { sel = d.click; refresh(); }
     else if (snapshot() !== d.before) { BM.weld(m, d.pointIds); BM.sync(m); remember(d.before); refresh(); }
@@ -658,19 +746,39 @@ function caseCard() {
   return card('Case', ...kids);
 }
 
+/* Select what a check complains about and bring it to the middle of the view. */
+function showProblem(r) {
+  if (r.patch) { tab = 'bounds'; refresh(); return; }
+  const P = BM.pmap(m);
+  let at = null;
+  if (r.block) { const b = m.blocks.find(q => q.id === r.block); if (b) { sel = { type: 'block', id: r.block }; at = BM.centre(m, b, P); } }
+  else if (r.point && P.get(r.point)) { sel = { type: 'point', id: r.point }; at = P.get(r.point); }
+  else if (r.edge && m.edges[r.edge]) { sel = { type: 'edge', keys: [r.edge] }; const [a, b] = BM.ends(r.edge); at = along(BM.samples(m, a, b, 32), 0.5); }
+  else return;
+  tab = 'shape'; setTool('select'); view.x = at.x; view.y = at.y; refresh();
+}
 function problemsCard() {
   const item = (cls, label) => p => el('button', { className: 'issue ' + cls, onclick: () => {
-    const r = p.ref || {};
-    if (r.block) sel = { type: 'block', id: r.block }; else if (r.point) sel = { type: 'point', id: r.point }; else if (r.edge) sel = { type: 'edge', keys: [r.edge] };
-    refresh();
+    showProblem(p.ref || {});
   } }, label + ': ' + p.msg);
   const all = [...report.errors.map(item('e', 'Error')), ...report.warnings.map(item('w', 'Warning'))];
   return card('Checks', ...(all.length ? all : [el('p', { className: 'note' }, 'No topology problems found. Still run checkMesh.')]));
 }
 
+const TABS = [['shape', 'Shape'], ['bounds', 'Boundaries'], ['mesh', 'Mesh'], ['case', 'Case']];
+function showTab(name) { tab = name; renderSide(); $('side').scrollTop = 0; }
+function renderLegend() {
+  const used = m.patches.map(p => ({ p, keys: Object.keys(m.boundary).filter(k => m.boundary[k] === p.name) })).filter(u => u.keys.length);
+  $('patchkey').replaceChildren(...used.map(({ p, keys }) => el('button', { title: 'Select the edges of this patch', onclick: () => { sel = { type: 'edge', keys }; tab = 'shape'; setTool('select'); refresh(); } },
+    el('i', { style: 'background:' + patchColour(p.name) }), `${p.name} (${p.type})`)));
+}
 function renderSide() {
   const top = $('side').scrollTop;
-  $('side').replaceChildren(selectionCard(), wallCard(), problemsCard(), zonesCard(), patchesCard(), caseCard());
+  const bar = el('div', { id: 'sidetabs', role: 'tablist' }, ...TABS.map(([id, label]) =>
+    el('button', { role: 'tab', 'data-side': id, 'aria-selected': String(tab === id), onclick: () => showTab(id) }, label)));
+  const cards = { shape: () => [selectionCard()], bounds: () => [patchesCard()], mesh: () => [wallCard(), zonesCard()], case: () => [caseCard()] }[tab]();
+  const checks = tab === 'shape' || report.errors.length || report.warnings.length ? [problemsCard()] : [];
+  $('side').replaceChildren(bar, ...cards, ...checks);
   $('side').scrollTop = top;
 }
 
@@ -697,7 +805,33 @@ $('file').onchange = async e => {
   if (!f) return;
   try { replace(BM.load(await f.text()), true); } catch (err) { alertLine(err.message); }
 };
-$('bNew').onclick = () => replace(BM.newModel(), true);
+/* ---------- start screen and help ---------- */
+function thumbnail(model) {
+  const c = el('canvas', { width: 180, height: 110 }), t = c.getContext('2d');
+  const lines = Object.keys(model.edges).map(k => BM.samples(model, ...BM.ends(k), 24));
+  const all = lines.flat(), xs = all.map(p => p.x), ys = all.map(p => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const k = Math.min(164 / ((x1 - x0) || 1), 94 / ((y1 - y0) || 1));
+  t.strokeStyle = css('--ink'); t.lineWidth = 1.2;
+  for (const line of lines) { t.beginPath(); line.forEach((p, i) => t[i ? 'lineTo' : 'moveTo'](90 + (p.x - (x0 + x1) / 2) * k, 55 - (p.y - (y0 + y1) / 2) * k)); t.stroke(); }
+  return c;
+}
+function openStart() {
+  const pickModel = make => () => { $('start').close(); if (make) replace(make(), true); setTool('select'); };
+  $('cards').replaceChildren(
+    el('button', { id: 'bBlank', onclick: pickModel(() => BM.newModel()) }, el('b', {}, 'Blank drawing'), el('span', {}, 'Start from nothing')),
+    el('button', { onclick: () => { $('start').close(); $('file').click(); } }, el('b', {}, 'Open project'), el('span', {}, 'A saved .json file')),
+    ...Object.entries(BMEX.examples).map(([name, make]) => el('button', { className: 'example', onclick: pickModel(make) }, thumbnail(make()), el('span', {}, name))));
+  $('start').showModal();
+}
+$('bNew').onclick = openStart;
+$('bStartClose').onclick = () => $('start').close();
+const VERSION = '0.2.0';
+$('version').textContent = VERSION; document.querySelectorAll('.ver').forEach(n => { n.textContent = VERSION; });
+$('bAbout').onclick = () => $('about').showModal();
+$('bAboutClose').onclick = () => $('about').close();
+$('bHelp').onclick = () => $('help').showModal();
+$('bHelpClose').onclick = () => $('help').close();
 for (const name in BMEX.examples) $('examples').append(el('option', { value: name }, name));
 $('examples').onchange = e => { if (e.target.value) replace(BMEX.examples[e.target.value](), true); e.target.value = ''; };
 $('bDict').onclick = () => {
@@ -726,7 +860,7 @@ $('bRedo').onclick = () => step(redo, undo);
 $('bFit').onclick = () => { fit(); draw(); };
 $('showMesh').onchange = draw; $('snap').onchange = draw;
 addEventListener('keydown', e => {
-  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || $('dlg').open || $('tdlg').open) return;
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return;
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); }
   else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); step(redo, undo); }
@@ -739,7 +873,8 @@ addEventListener('keydown', e => {
   else if (e.ctrlKey || e.metaKey) return;
   else if (k === 'v') setTool('select'); else if (k === 'r') setTool('rect'); else if (k === 'q') setTool('quad'); else if (k === 'e') setTool('extrude'); else if (k === 'c') setTool('circle'); else if (k === 't') setTool('triangle'); else if (k === 'h') setTool('ring');
   else if (k === 'f') { fit(); draw(); }
-  else if (k === 'escape') { pending = []; ringStart = null; drag = null; sel = null; refresh(); }
+  else if (e.key === '?') $('help').showModal();
+  else if (k === 'escape') { closeMenu(); pending = []; ringStart = null; drag = null; sel = null; refresh(); }
   else if ((k === 'delete' || k === 'backspace') && sel && (sel.type === 'block' || sel.type === 'objects')) { e.preventDefault(); deleteSelection(); }
 });
 new ResizeObserver(() => { if (m) draw(); }).observe($('wrap'));
@@ -760,4 +895,5 @@ let start;
 try { const t = localStorage.getItem(KEY); if (t) start = BM.load(t); } catch (e) { /* no saved work */ }
 m = start || BMEX.examples['Backward-facing step']();
 setTool('select'); fit(); refresh();
+if (!start) openStart(); // first visit
 })();

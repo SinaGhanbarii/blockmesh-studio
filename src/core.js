@@ -256,6 +256,38 @@ function group(m, ids) {
 function ungroup(m, ids) { objectBlocks(m, ids).forEach(b => { delete b.group; }); }
 function removeBlocks(m, ids) { m.blocks = m.blocks.filter(b => !ids.includes(b.id)); sync(m); }
 
+/* ---------- size, rotate, mirror ---------- */
+/* True extents of some objects, curved edges included. */
+function bounds(m, ids) {
+  const pts = blockKeys(objectBlocks(m, ids)).flatMap(k => samples(m, ...ends(k), 96));
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+const hasCurves = (m, ids) => blockKeys(objectBlocks(m, ids)).some(k => m.edges[k].curve);
+/* Apply fn(x, y) -> [x, y] to every corner and curve point of some objects. */
+function transformObjects(m, ids, fn) {
+  const blocks = objectBlocks(m, ids), pts = objectPoints(m, ids).points;
+  const clean = v => { const r = Math.round(v * 1e10) / 1e10; return Math.abs(v - r) < 1e-12 ? r : +v.toPrecision(12); };
+  pts.forEach(p => { const [x, y] = fn(p.x, p.y); p.x = clean(x); p.y = clean(y); });
+  if (m.mode === 'axi') { const low = Math.min(...pts.map(p => p.y)); if (low < 0) pts.forEach(p => { p.y = clean(p.y - low); }); }
+  blocks.forEach(b => { b.v = orient(m, b.v); }); // mirroring turns blocks inside out
+  sync(m);
+}
+function scaleObjects(m, ids, ax, ay, sx, sy) {
+  if (!(sx > 0 && sy > 0)) return;
+  if (hasCurves(m, ids) && Math.abs(sx - sy) > 1e-9) return; // a stretched arc is no longer an arc
+  transformObjects(m, ids, (x, y) => [ax + (x - ax) * sx, ay + (y - ay) * sy]);
+}
+function rotateObjects(m, ids, degrees) {
+  const b = bounds(m, ids), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+  const a = degrees * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
+  transformObjects(m, ids, (x, y) => [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos]);
+}
+function mirrorObjects(m, ids, horizontal) {
+  const b = bounds(m, ids);
+  transformObjects(m, ids, (x, y) => horizontal ? [b.x0 + b.x1 - x, y] : [x, b.y0 + b.y1 - y]);
+}
+
 /* ---------- copy and paste ---------- */
 const deep = o => JSON.parse(JSON.stringify(o));
 function copyObjects(m, ids) {
@@ -780,7 +812,7 @@ function blockGrid(m, bl, cap) {
   return rows;
 }
 
-const api = { addCircle, addRing, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
+const api = { addCircle, addRing, bounds, hasCurves, transformObjects, scaleObjects, rotateObjects, mirrorObjects, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
   setDiscretisation, edgeData, edgeUse, addPoint, addBlock, removeBlock, mergePoints, orient, circle,
   samples, inside, segDist, sidePatches, renamePatch, validate, exportDict, load, divisions, flipGrading, clone };
 if (typeof module !== 'undefined') module.exports = api; else root.BM = api;

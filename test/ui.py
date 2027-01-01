@@ -10,12 +10,14 @@ with sync_playwright() as p:
     pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.on("console", lambda m: m.type == "error" and errs.append(m.text))
     pg.goto((root / "dist/blockmesh-studio.html").as_uri())
+    assert pg.locator("#start").is_visible() and pg.locator("#cards .example").count() == 8
+    pg.screenshot(path=shots / "start.png"); pg.click("#bStartClose")
     pg.screenshot(path=shots / "step.png")
     for name in ["Lid-driven cavity", "Axisymmetric pipe", "Curved channel (arcs)"]:
         pg.select_option("#examples", name)
         assert pg.inner_text("#status") == "Ready to export", (name, pg.inner_text("#status"))
     pg.screenshot(path=shots / "arc.png")
-    pg.click("#bNew"); pg.fill("#snap", "0.25"); pg.press("#snap", "Tab")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "0.25"); pg.press("#snap", "Tab")
     box = pg.locator("#cv").bounding_box()
     scale = 0.82 * min(box["width"], box["height"])
     # learn the view transform from the hint read-out
@@ -26,7 +28,7 @@ with sync_playwright() as p:
     def drag(a, c):
         pg.mouse.move(*screen(*a)); pg.mouse.down(); pg.mouse.move(*screen(*c), steps=5); pg.mouse.up()
     pg.click("[data-tool=rect]"); drag((0, 0), (0.5, 0.5))
-    assert pg.locator("[data-tool=select]").get_attribute("class") == "on", "did not return to Select"
+    assert "on" in pg.locator("[data-tool=select]").get_attribute("class").split(), "did not return to Select"
     pg.click("[data-tool=extrude]"); drag((0.5, 0.25), (1.0, 0.25))
     state = lambda: pg.evaluate("JSON.parse(localStorage.getItem('blockmesh-studio-project'))")
     s = state(); assert len(s["blocks"]) == 2 and len(s["points"]) == 6, s
@@ -48,11 +50,11 @@ with sync_playwright() as p:
     assert dl.value.suggested_filename == "blockMeshDict"
     with pg.expect_download() as dl: pg.click("#bSave")
     proj = shots / "p.json"; dl.value.save_as(proj)
-    pg.click("#bNew"); assert not state()["blocks"]
+    pg.click("#bNew"); pg.click("#bBlank"); assert not state()["blocks"]
     pg.set_input_files("#file", proj)
     pg.wait_for_function("JSON.parse(localStorage.getItem('blockmesh-studio-project')).blocks.length === 2")
     pg.screenshot(path=shots / "drawn.png")
-    pg.click("#bNew"); pg.click("[data-tool=quad]")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.click("[data-tool=quad]")
     for c in [(0, 0), (1, 0), (0.75, 0.75), (0, 0.5)]: pg.mouse.click(*screen(*c))
     assert len(state()["blocks"]) == 1, "four-point block"
     pg.click("[data-tool=select]"); pg.mouse.click(*screen(0.25, 0.25)); pg.locator("#cv").press("Delete")
@@ -66,19 +68,19 @@ with sync_playwright() as p:
     b2 = pg.locator("#cv").bounding_box()
     k = 0.82 * min(b2["width"] / 8, b2["height"] / 2)
     pg.mouse.click(b2["x"] + b2["width"] / 2 + (-2 - 2) * k, b2["y"] + b2["height"] / 2 - (1.3 - 1) * k)  # inlet edge
-    pg.get_by_label("Approach").select_option("sstLow")
+    pg.click("[data-side=mesh]"); pg.get_by_label("Approach").select_option("sstLow")
     before = state()
     pg.click("#bWall"); after = state()
     assert after["edges"] != before["edges"], "wall sizing did nothing"
     assert pg.inner_text("#status") == "Ready to export"
-    pg.screenshot(path=shots / "wall.png")
+    pg.screenshot(path=shots / "wall.png"); pg.click("[data-side=shape]")
     pg.click("#b3d"); pg.wait_for_timeout(500); pg.screenshot(path=shots / "3d-step.png")
     pg.select_option("#examples", "Axisymmetric pipe"); pg.check("#o3revolve"); pg.wait_for_timeout(500)
     pg.screenshot(path=shots / "3d-pipe.png")
     pg.select_option("#examples", "Curved channel (arcs)"); pg.wait_for_timeout(500); pg.screenshot(path=shots / "3d-arc.png")
     pg.click("#b2d")
     # circle and triangle on a plain project, without replacing what is there
-    pg.click("#bNew"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
     pg.click("[data-tool=circle]"); drag((0.3, 0.5), (0.55, 0.5))
     assert len(state()["blocks"]) == 5, state()["blocks"]
     pg.click("text=Select outline edges (for patches)")
@@ -89,7 +91,7 @@ with sync_playwright() as p:
     assert len(state()["blocks"]) == 8 and "error" not in pg.inner_text("#status"), pg.inner_text("#status")
     pg.click("[data-tool=select]"); pg.screenshot(path=shots / "shapes.png")
     # hollow circle, then drag whole objects
-    pg.click("#bNew"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
     pg.click("[data-tool=ring]"); drag((0.3, 0.5), (0.55, 0.5)); pg.mouse.click(*screen(0.4, 0.5))
     assert len(state()["blocks"]) == 4, state()["blocks"]
     pg.click("[data-tool=rect]"); drag((0.7, 0.4), (0.9, 0.6))
@@ -109,7 +111,7 @@ with sync_playwright() as p:
     assert len(state()["points"]) == n - 2, (n, len(state()["points"]))
     pg.screenshot(path=shots / "move.png")
     # copy, paste, duplicate, group, ungroup, as a new user would: draw, then drag at once
-    pg.click("#bNew"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
     pg.click("[data-tool=circle]"); drag((0.2, 0.5), (0.35, 0.5))
     p0 = xy(); drag((0.2, 0.5), (0.2, 0.6))
     assert len(state()["blocks"]) == 5 and xy() == sorted((x, round(y + 0.1, 4)) for x, y in p0), "circle did not move"
@@ -135,11 +137,33 @@ with sync_playwright() as p:
     assert len(state()["blocks"]) == 10 and xy() != p4, "dragging the rim did not move"
     pg.screenshot(path=shots / "group.png")
     # a coarse snap must not stop a shape from moving, and near corners still join
-    pg.click("#bNew"); pg.fill("#snap", "1"); pg.press("#snap", "Tab")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "1"); pg.press("#snap", "Tab")
     pg.click("[data-tool=rect]"); drag((0, 0), (1, 1))
     p5 = xy(); drag((0.5, 0.5), (0.62, 0.5))
     assert xy() != p5 and abs(xy()[0][0] - 0.12) < 0.01, ("coarse snap blocked the move", xy())
     drag((0.5, 0.5), (0.385, 0.5)); assert abs(xy()[0][0]) < 1e-9, ("did not settle on the grid", xy())
+    # exact size, rotate, mirror, resize handle, right-click menu
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "0.1"); pg.press("#snap", "Tab")
+    pg.click("[data-tool=rect]"); drag((0.2, 0.2), (0.6, 0.4))
+    ext = lambda: (min(q["x"] for q in state()["points"]), max(q["x"] for q in state()["points"]), min(q["y"] for q in state()["points"]), max(q["y"] for q in state()["points"]))
+    near = lambda a, c: all(abs(x - y) < 1e-6 for x, y in zip(a, c))
+    f = pg.get_by_label("Width"); f.fill("0.6"); f.press("Tab"); assert near(ext(), (0.2, 0.8, 0.2, 0.4)), ext()
+    pg.click("#side >> text=Rotate 90°"); assert near(ext(), (0.4, 0.6, 0.0, 0.6)), ext()
+    pg.click("#side >> text=Mirror ↔"); assert near(ext(), (0.4, 0.6, 0.0, 0.6)) and "error" not in pg.inner_text("#status"), pg.inner_text("#status")
+    x, y = screen(0.6, 0.6); pg.mouse.move(x + 13, y - 13); pg.mouse.down(); ex, ey = screen(0.8, 0.8); pg.mouse.move(ex + 13, ey - 13, steps=6); pg.mouse.up()
+    assert near(ext(), (0.4, 0.8, 0.0, 0.8)), ext()
+    pg.mouse.click(*screen(0.6, 0.4), button="right"); pg.click("#menu >> text=New patch")
+    assert len(state()["boundary"]) == 4, state()["boundary"]
+    pg.mouse.click(*screen(0.6, 0.4), button="right"); pg.screenshot(path=shots / "menu.png"); pg.click("#menu >> text=Duplicate")
+    assert len(state()["blocks"]) == 2 and pg.locator("#menu").is_hidden()
+    # legend, jump to a problem, help
+    pg.select_option("#examples", "Lid-driven cavity")
+    assert pg.locator("#patchkey button").count() >= 2
+    pg.locator("#patchkey button").first.click(); pg.screenshot(path=shots / "legend.png")
+    pg.click("#bNew"); pg.click("#bBlank"); pg.click("[data-tool=rect]"); drag((0, 0), (0.4, 0.4))
+    pg.click("[data-side=case]"); pg.locator("#side .issue").first.click()
+    pg.click("#bHelp"); assert pg.locator("#help").is_visible(); pg.screenshot(path=shots / "help.png"); pg.click("#bHelpClose")
+    pg.click("#bAbout"); assert "0.2.0" in pg.inner_text("#about") and "not approved or endorsed" in pg.inner_text("#about"); pg.click("#bAboutClose")
     # chemical engineering features
     for name in ["Pipe (O-grid)", "Pipe with solid wall (conjugate heat)", "Porous plug in a channel", "Channel with a baffle"]:
         pg.select_option("#examples", name)
@@ -166,6 +190,9 @@ with sync_playwright() as p:
     pg.click("[data-tab=ogrid]"); pg.click("#bOgrid"); assert len(state()["blocks"]) == 5
     pg.click("#b2d")
     pg.set_viewport_size({"width": 420, "height": 800}); pg.screenshot(path=shots / "narrow.png")
+    pg.set_viewport_size({"width": 1280, "height": 780})
+    for t in ["bounds", "mesh", "case", "shape"]:
+        pg.click(f"[data-side={t}]"); assert pg.locator("#side .card").count() >= 1
     assert not errs, errs
     print("UI test passed")
     b.close()

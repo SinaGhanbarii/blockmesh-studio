@@ -47,6 +47,9 @@ module.exports = (BM, EX) => {
   // pasted copies keep curves, grading and patches
   [m, b] = B(); b.rect(0, 0, 1, 1); BM.addRing(m, 3, 0.5, 0.8, 0.4); BM.pasteObjects(m, BM.copyObjects(m, m.blocks.map(x => x.id)), 0, 3); BM.sync(m);
   out.push({ name: 'copied shapes', model: m, allowFree: true });
+  // rotated and mirrored shapes
+  [m, b] = B(); BM.addTriangle(m, [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 1 }]); BM.mirrorObjects(m, [m.blocks[0].id], true); BM.rotateObjects(m, [m.blocks[0].id], 37);
+  BM.addRing(m, 5, 0, 1, 0.5); BM.mirrorObjects(m, [m.blocks[3].id], false); out.push({ name: 'rotated mirrored', model: m, allowFree: true });
   // guardrails
   [m, b] = B(); b.quad([0, 0], [1, 0], [0.2, 0.2], [0, 1]); out.push({ name: 'non-convex', model: m, expectError: /convex/ });
   [m, b] = B(); b.rect(0, 0, 1, 1); b.rect(0.5, 0.5, 1.5, 1.5); out.push({ name: 'overlap', model: m, expectError: /overlap/ });

@@ -3,10 +3,15 @@
 A browser tool for drawing 2D and axisymmetric multi-block topologies and exporting an OpenFOAM `blockMeshDict`.
 No installation and no server: open `dist/blockmesh-studio.html`.
 
+![The editor](docs/img/editor.png)
+
+New here? Follow the [user guide](docs/user-guide.md), which goes from a drawing to a solved case.
+
 ## Use
 1. Draw blocks (Rectangle, Four points, Circle, Ring, Triangle, Extrude edge). A circle becomes 5 blocks, a ring (hollow circle) 4 and a triangle 3. Corners that snap together link the blocks.
    Drag a shape to move it; shapes that share corners move together. After drawing, the app returns to Select (hold Shift to keep the drawing tool).
    Shift-click, or Shift-drag on empty space, selects several shapes. Copy `Ctrl+C`, paste `Ctrl+V`, duplicate `Ctrl+D`, group `Ctrl+G`, ungroup `Ctrl+Shift+G`.
+   A selected shape has resize handles, and exact position, size, rotation and mirroring in the Shape tab. Right-click for a menu.
 2. Select edges to set cell counts, grading, curves and patches. Blocks can be set numerically by clicking a vertex.
 3. **Save project** (`.json`). This is your source file; the dictionary is generated from it and is not read back.
 4. Download `blockMeshDict` into `system/`, then run `blockMesh` and `checkMesh`.
@@ -32,7 +37,7 @@ The turbulence model itself is set in your case files, not in `blockMeshDict`.
 - Not included: reaction kinetics, thermophysical properties, `controlDict`/`fvSchemes`/`fvSolution`, boundary fields for multi-region cases.
 
 ## Verification (openfoam.com v1912 and v2412)
-A test kit (`node test/kit.js outDir`, then `bash Allrun.sh`) runs the mesh cases. An earlier 21-case version passed on both; cases added since have run on v1912 only. Conjugate heat and turbulent solutions are not yet verified.
+A test kit (`node test/kit.js outDir`, then `bash Allrun.sh`) runs the mesh cases. An earlier 21-case version passed on both; cases added since have run on v1912 only. Solver benchmarks and their results, including one that fails, are in [docs/verification.md](docs/verification.md). Conjugate heat is not yet verified.
 
 `node test/run.js` (mesh cases) and `node test/chem.js` (features). In the porous test the solver pressure drop is 2.8% below Ergun
 on the coarse example mesh and 0.7% below with the mesh refined 4x.
@@ -54,6 +59,12 @@ on the coarse example mesh and 0.7% below with the mesh refined 4x.
     node test/chem.js       # zones, baffles, porous, source, grid study (needs OpenFOAM)
     python3 test/ui.py      # browser test (needs Playwright and Chrome)
 Set `FOAM_BASHRC` to the `etc/bashrc` of the OpenFOAM version you want to test.
+
+## Citing
+See [CITATION.cff](CITATION.cff).
+
+## Trade mark
+This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM® and OpenCFD® trade marks.
 
 ## Licence
 MIT. See [LICENSE](LICENSE).
