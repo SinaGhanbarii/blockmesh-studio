@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BlockMesh Studio</title>
+<meta name="claude:search" content="A visual editor for OpenFOAM blockMeshDict files. Draw 2D or axisymmetric multi-block topologies, curve edges, set cell counts and grading, label patches and export the dictionary. Also known as a blockMesh GUI or structured mesh generator.">
+<style>
+:root{--bg:#f5f6f8;--panel:#fff;--ink:#1c232b;--dim:#647080;--line:#d8dde3;--acc:#0b6bcb;--sel:#d9730d;--bad:#c0392b;--warn:#9a6b00;--grid:#e6e9ed;--block:rgba(11,107,203,.07);--mesh:rgba(28,35,43,.22)}
+@media (prefers-color-scheme:dark){:root{--bg:#12161b;--panel:#1a2028;--ink:#e6eaf0;--dim:#97a3b1;--line:#303945;--acc:#58a6ff;--sel:#ffab4a;--bad:#ff7b6e;--warn:#e3b341;--grid:#222a33;--block:rgba(88,166,255,.10);--mesh:rgba(230,234,240,.22)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 system-ui,sans-serif}
+button,select,input,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button:disabled{opacity:.45;cursor:default}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+input[type=number]{width:100%}textarea{width:100%;font-family:ui-monospace,monospace;resize:vertical}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;margin:0 8px 0 0}
+.sp{width:1px;height:22px;background:var(--line);margin:0 4px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 300px;height:calc(100vh - 47px);min-height:560px}
+#left{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0}
+#tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px}
+#tools label{color:var(--dim)}#snap{width:70px}
+#wrap{position:relative;border-block:1px solid var(--line);min-height:240px;background:var(--panel)}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;outline:none}
+#cv3,#opts3{display:none}
+.three #cv3{display:block}.three #cv{visibility:hidden}
+.three #opts3{display:flex;flex-direction:column;gap:4px;align-items:flex-start;position:absolute;top:8px;right:8px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:8px;max-width:190px}
+#o3depth{width:90px;vertical-align:middle}#legend span{display:inline-block;margin-right:8px}#legend i{display:inline-block;width:10px;height:10px;margin-right:4px}
+#hint{padding:4px 10px;color:var(--dim);height:44px;overflow:hidden}
+aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;min-width:0}
+@media (max-width:760px){main{display:block;height:auto}#wrap{height:60vh}aside{border-left:0}}
+</style>
+<header>
+  <h1>BlockMesh Studio</h1>
+  <select id="examples" aria-label="Load an example"><option value="">Examples…</option></select>
+  <button id="bNew">New</button><button id="bOpen">Open project</button><button id="bSave">Save project</button>
+  <input type="file" id="file" accept=".json" hidden>
+  <span class="sp"></span>
+  <button id="bUndo" title="Ctrl+Z">Undo</button><button id="bRedo" title="Ctrl+Y">Redo</button>
+  <span class="sp"></span>
+  <button id="bDict">Show blockMeshDict</button>
+  <button id="bTools">Tools &amp; case files</button>
+  <span id="status" role="status"></span>
+</header>
+<main>
+  <section id="left">
+    <div id="tools">
+      <button id="b2d" class="on">2D edit</button><button id="b3d">3D view</button>
+      <span class="sp"></span>
+      <button data-tool="select" title="V">Select</button>
+      <button data-tool="rect" title="R">Rectangle</button>
+      <button data-tool="quad" title="Q">Four points</button>
+      <button data-tool="circle" title="C">Circle</button>
+      <button data-tool="triangle" title="T">Triangle</button>
+      <button data-tool="extrude" title="E">Extrude edge</button>
+      <span class="sp"></span>
+      <label>Snap <input id="snap" type="number" value="0.1" min="0" step="any"></label>
+      <label><input id="showMesh" type="checkbox" checked> Cell preview</label>
+      <button id="bFit" title="F">Fit view</button>
+    </div>
+    <div id="wrap"><canvas id="cv" tabindex="0" aria-label="Block drawing canvas"></canvas>
+      <canvas id="cv3" aria-label="3D view. Drag to rotate, scroll to zoom."></canvas>
+      <div id="opts3">
+        <label><input type="checkbox" id="o3mesh" checked> Mesh lines</label>
+        <label id="o3rev"><input type="checkbox" id="o3revolve"> Revolve 270°</label>
+        <label id="o3thick">Depth ×<input type="range" id="o3depth" min="0" max="2" step="0.05" value="0"></label>
+        <button id="o3reset">Reset view</button>
+        <div id="legend"></div>
+      </div></div>
+    <div id="hint"></div>
+  </section>
+  <aside id="side"></aside>
+</main>
+<style>
+.card{padding:10px 12px;border-bottom:1px solid var(--line)}
+.card h2{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 8px}
+.row{display:grid;grid-template-columns:92px minmax(0,1fr);gap:6px;align-items:center;margin:5px 0}
+.pair{display:flex;gap:4px;margin:4px 0;align-items:center}.pair>*{min-width:0;flex:1}.pair>button{flex:0 0 auto}
+.note{color:var(--dim);margin:6px 0}
+.issue{display:block;width:100%;text-align:left;margin:4px 0}
+.issue.e{border-left:4px solid var(--bad)}.issue.w{border-left:4px solid var(--warn)}
+dialog{width:min(820px,94vw);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:14px}
+dialog pre{max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:10px;font:12px/1.45 ui-monospace,monospace}
+</style>
+<dialog id="dlg">
+  <div class="pair" style="justify-content:flex-end"><b>system/blockMeshDict</b><button id="bCopy">Copy</button><button id="bDown">Download</button><button id="bClose">Close</button></div>
+  <pre id="dict"></pre>
+</dialog>
+<style>
+#tdlg{width:min(900px,96vw)}#tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px}
+#tbody{max-height:66vh;overflow:auto}#tbody table{border-collapse:collapse;width:100%}#tbody td,#tbody th{padding:3px 6px;text-align:left;border-bottom:1px solid var(--line)}
+.form{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin-bottom:10px}.form label{display:block;color:var(--dim)}.form input,.form select{width:100%;color:var(--ink)}
+</style>
+<dialog id="tdlg"><div id="tabs"></div><div id="tbody"></div></dialog>
+<script>/*CORE*/</script>
+<script>/*CHEM*/</script>
+<script>/*EXAMPLES*/</script>
+<script>/*VIEW3D*/</script>
+<script>/*TOOLS*/</script>
+<script>/*APP*/</script>
+</body>
+</html>

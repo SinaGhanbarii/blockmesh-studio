@@ -1,0 +1,628 @@
+(function () {
+'use strict';
+const $ = id => document.getElementById(id);
+const cv = $('cv'), g = cv.getContext('2d');
+const KEY = 'blockmesh-studio-project';
+let m, tool = 'select', sel = null, view = { x: 0.5, y: 0.5, s: 300 };
+let undo = [], redo = [], drag = null, pending = [], mouse = null, report = { errors: [], warnings: [] };
+
+const view3d = BMView3D($('cv3'), () => m, () => !report.errors.length);
+
+/* ---------- state ---------- */
+const snapshot = () => JSON.stringify(m);
+function store() { try { localStorage.setItem(KEY, snapshot()); } catch (e) { /* storage unavailable */ } }
+function remember(before) { undo.push(before); if (undo.length > 200) undo.shift(); redo = []; }
+function commit(fn) {
+  const before = snapshot();
+  fn(); BM.sync(m);
+  if (snapshot() !== before) remember(before);
+  refresh();
+}
+function cleanSelection() {
+  if (!sel) return;
+  if (sel.type === 'block' && !m.blocks.some(b => b.id === sel.id)) sel = null;
+  else if (sel.type === 'point' && !m.points.some(p => p.id === sel.id)) sel = null;
+  else if (sel.type === 'edge') { sel.keys = sel.keys.filter(k => m.edges[k]); if (!sel.keys.length) sel = null; }
+}
+function refresh() {
+  cleanSelection();
+  report = BM.validate(m);
+  renderSide(); draw(); store(); view3d.update();
+  $('bUndo').disabled = !undo.length; $('bRedo').disabled = !redo.length;
+  const e = report.errors.length, w = report.warnings.length;
+  $('status').textContent = e ? `${e} error(s)` : w ? `Exportable, ${w} warning(s)` : 'Ready to export';
+  $('status').style.color = e ? 'var(--bad)' : w ? 'var(--warn)' : '';
+}
+function replace(model, keepHistory) {
+  if (keepHistory && m) remember(snapshot());
+  m = model; sel = null; pending = []; fit(); refresh();
+}
+function step(from, to) {
+  if (!from.length) return;
+  to.push(snapshot()); m = JSON.parse(from.pop()); pending = []; refresh();
+}
+
+/* ---------- view ---------- */
+const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
+const toScreen = p => { const { w, h } = size(); return { x: w / 2 + (p.x - view.x) * view.s, y: h / 2 - (p.y - view.y) * view.s }; };
+const toWorld = p => { const { w, h } = size(); return { x: view.x + (p.x - w / 2) / view.s, y: view.y - (p.y - h / 2) / view.s }; };
+function fit() {
+  const pts = m.blocks.length ? m.blocks.flatMap(b => BM.blockEdges(b).flatMap(([a, c]) => BM.samples(m, a, c, 16))) : [{ x: 0, y: 0 }, { x: 1, y: 1 }];
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const { w, h } = size();
+  view = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: 0.82 * Math.min((w || 600) / ((x1 - x0) || 1), (h || 400) / ((y1 - y0) || 1)) };
+}
+function snapped(w) {
+  const tol = 10 / view.s;
+  let best = null, bd = tol;
+  for (const p of m.points) {
+    if (drag && drag.type === 'point' && p.id === drag.id) continue;
+    const d = Math.hypot(p.x - w.x, p.y - w.y);
+    if (d < bd) { bd = d; best = p; }
+  }
+  if (best) return { x: best.x, y: best.y };
+  const s = parseFloat($('snap').value);
+  const q = s > 0 ? { x: +(Math.round(w.x / s) * s).toPrecision(12), y: +(Math.round(w.y / s) * s).toPrecision(12) } : { x: w.x, y: w.y };
+  if (m.mode === 'axi' && Math.abs(q.y) * view.s < 10) q.y = 0;
+  return q;
+}
+
+/* ---------- drawing ---------- */
+const zoneColour = (z, a) => `hsla(${[30, 140, 275, 190, 340, 80][Math.max(0, Object.keys(m.zones).indexOf(z)) % 6]},65%,50%,${a})`;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function path(pts, move) { pts.forEach((p, i) => { const s = toScreen(p); if (i === 0 && move) g.moveTo(s.x, s.y); else g.lineTo(s.x, s.y); }); }
+function along(poly, t) { // point at arc-length fraction t
+  const len = [0];
+  for (let i = 1; i < poly.length; i++) len.push(len[i - 1] + Math.hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y));
+  const d = t * len[len.length - 1];
+  let i = 1; while (i < poly.length - 1 && len[i] < d) i++;
+  const f = (d - len[i - 1]) / ((len[i] - len[i - 1]) || 1);
+  return { x: poly[i - 1].x + (poly[i].x - poly[i - 1].x) * f, y: poly[i - 1].y + (poly[i].y - poly[i - 1].y) * f };
+}
+/* Interior grid lines. A preview only. */
+function meshLines(b) {
+  const rows = BM.blockGrid(m, b), nx = rows.length - 1, ny = rows[0].length - 1;
+  const si = Math.max(1, Math.ceil(nx / 150)), sj = Math.max(1, Math.ceil(ny / 150));
+  const seq = (n, s) => { const r = []; for (let i = 0; i < n; i += s) r.push(i); r.push(n); return r; };
+  g.beginPath();
+  for (const i of seq(nx, si)) path(rows[i], true);
+  for (const j of seq(ny, sj)) path(rows.map(c => c[j]), true);
+  g.stroke();
+}
+function draw() {
+  const { w, h } = size(), r = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  const C = { grid: css('--grid'), ink: css('--ink'), dim: css('--dim'), acc: css('--acc'), sel: css('--sel'), bad: css('--bad'), block: css('--block'), mesh: css('--mesh'), panel: css('--panel') };
+  let gs = parseFloat($('snap').value) || 0.1;
+  while (gs * view.s < 14) gs *= (String(gs.toExponential())[0] === '2' ? 2.5 : 2);
+  while (gs * view.s > 120) gs /= 2;
+  const lo = toWorld({ x: 0, y: h }), hi = toWorld({ x: w, y: 0 });
+  g.strokeStyle = C.grid; g.lineWidth = 1; g.beginPath();
+  for (let x = Math.ceil(lo.x / gs) * gs; x <= hi.x; x += gs) { const s = toScreen({ x, y: 0 }).x; g.moveTo(s, 0); g.lineTo(s, h); }
+  for (let y = Math.ceil(lo.y / gs) * gs; y <= hi.y; y += gs) { const s = toScreen({ x: 0, y }).y; g.moveTo(0, s); g.lineTo(w, s); }
+  g.stroke();
+  const o = toScreen({ x: 0, y: 0 });
+  g.strokeStyle = C.dim; g.setLineDash(m.mode === 'axi' ? [10, 4, 2, 4] : []); g.beginPath();
+  g.moveTo(0, o.y); g.lineTo(w, o.y); if (m.mode !== 'axi') { g.moveTo(o.x, 0); g.lineTo(o.x, h); } g.stroke(); g.setLineDash([]);
+  g.fillStyle = C.dim; g.font = '12px system-ui';
+  g.fillText(m.mode === 'axi' ? 'axis (x)  ·  r upwards' : 'x →  y ↑', 8, 16);
+
+  const bad = new Set(report.errors.map(e => e.ref && e.ref.block).filter(Boolean));
+  m.blocks.forEach(b => {
+    g.beginPath();
+    BM.blockEdges(b).forEach(([a, c], i) => path(BM.samples(m, a, c, 48), i === 0));
+    g.closePath();
+    g.fillStyle = b.zone ? zoneColour(b.zone, 0.28) : C.block; g.fill();
+    if (sel && sel.type === 'block' && sel.id === b.id) { g.fillStyle = C.block; g.fill(); g.fill(); }
+    if (bad.has(b.id)) { g.strokeStyle = C.bad; g.lineWidth = 5; g.stroke(); }
+    if ($('showMesh').checked && !bad.has(b.id)) { g.strokeStyle = C.mesh; g.lineWidth = 0.6; meshLines(b); }
+  });
+
+  const use = BM.edgeUse(m), ch = BM.chains(m);
+  const selKeys = new Set(sel && sel.type === 'edge' ? sel.keys : []);
+  const linked = new Set([...selKeys].flatMap(k => ch.members[ch.root[k]] || []));
+  for (const [k, list] of use) {
+    const [a, b] = BM.ends(k), pts = BM.samples(m, a, b, 64), outer = list.length === 1;
+    g.beginPath(); path(pts, true);
+    g.strokeStyle = selKeys.has(k) ? C.sel : C.ink; g.lineWidth = selKeys.has(k) ? 4 : outer ? 2 : 1; g.stroke();
+    if (linked.has(k) && !selKeys.has(k)) { g.setLineDash([6, 4]); g.strokeStyle = C.sel; g.lineWidth = 3; g.stroke(); g.setLineDash([]); }
+    if (m.baffles[k]) { g.beginPath(); path(pts, true); g.strokeStyle = C.bad; g.lineWidth = 4; g.stroke(); }
+    const tag = m.boundary[k] || m.baffles[k];
+    const mid = toScreen(along(pts, 0.5)), label = (tag ? tag + ' · ' : '') + m.edges[k].n;
+    g.font = '12px system-ui'; const tw = g.measureText(label).width;
+    g.fillStyle = C.panel; g.fillRect(mid.x - tw / 2 - 3, mid.y - 8, tw + 6, 16);
+    g.fillStyle = m.boundary[k] ? C.acc : C.dim; g.textAlign = 'center'; g.fillText(label, mid.x, mid.y + 4); g.textAlign = 'left';
+  }
+  m.blocks.forEach((b, i) => {
+    const c = toScreen(BM.centre(m, b, BM.pmap(m)));
+    g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.fillText('B' + i + (b.zone ? ' · ' + b.zone : ''), c.x, c.y + 4); g.textAlign = 'left';
+  });
+  const dot = (p, r, col) => { const s = toScreen(p); g.beginPath(); g.arc(s.x, s.y, r, 0, 7); g.fillStyle = col; g.fill(); };
+  for (const p of m.points) dot(p, sel && sel.type === 'point' && sel.id === p.id ? 7 : 4, sel && sel.type === 'point' && sel.id === p.id ? C.sel : C.ink);
+  if (selKeys.size === 1) { // arrow: direction in which this edge's grading is measured
+    const [a, b] = BM.ends([...selKeys][0]), pts = BM.samples(m, a, b, 64);
+    const p = toScreen(along(pts, 0.68)), q = toScreen(along(pts, 0.72)), t = Math.atan2(q.y - p.y, q.x - p.x);
+    g.beginPath(); g.moveTo(q.x + 7 * Math.cos(t), q.y + 7 * Math.sin(t));
+    for (const d of [2.5, -2.5]) g.lineTo(q.x + 9 * Math.cos(t + d), q.y + 9 * Math.sin(t + d));
+    g.closePath(); g.fillStyle = C.sel; g.fill();
+  }
+  for (const k of selKeys) { const c = m.edges[k].curve; if (c) c.pts.forEach(p => { dot(p, 6, C.sel); dot(p, 2.5, C.panel); }); }
+
+  // drawing previews
+  g.strokeStyle = C.sel; g.lineWidth = 2; g.setLineDash([5, 4]);
+  if (drag && drag.type === 'rect') { g.beginPath(); path([drag.a, { x: drag.b.x, y: drag.a.y }, drag.b, { x: drag.a.x, y: drag.b.y }, drag.a], true); g.stroke(); }
+  if (drag && drag.type === 'circle' && drag.r > 0) { const c = toScreen(drag.a); g.beginPath(); g.arc(c.x, c.y, drag.r * view.s, 0, 2 * Math.PI); g.stroke(); }
+  if (drag && drag.type === 'extrude') { g.beginPath(); path(extrudeCorners(drag), true); g.closePath(); g.stroke(); }
+  if (pending.length) { g.beginPath(); path(pending.concat(mouse ? [snapped(mouse)] : []), true); g.stroke(); }
+  g.setLineDash([]);
+  pending.forEach(p => dot(p, 4, C.sel));
+  const hints = {
+    select: 'Click a vertex, edge or block. Shift-click adds edges. Drag vertices to move them, or onto another vertex to weld. Drag empty space to pan, scroll to zoom.',
+    rect: 'Drag from one corner to the opposite corner. Corners snap to existing vertices, which links blocks.',
+    quad: `Click four corners in order (${pending.length}/4). Esc cancels.`,
+    circle: `Drag from the centre outwards.${drag && drag.type === 'circle' ? ' Radius ' + drag.r : ''}`,
+    triangle: `Click three corners (${pending.length}/3). Esc cancels.`,
+    extrude: 'Drag an outer edge outwards to grow a neighbouring block.'
+  };
+  if (!$('wrap').classList.contains('three')) $('hint').textContent = hints[tool] + (mouse ? `   (${snapped(mouse).x}, ${snapped(mouse).y})` : '');
+}
+
+/* ---------- picking and pointer input ---------- */
+function pick(s) {
+  const P = BM.pmap(m), near = p => { const q = toScreen(p); return Math.hypot(q.x - s.x, q.y - s.y); };
+  if (sel && sel.type === 'edge') for (const k of sel.keys) {
+    const c = m.edges[k].curve;
+    if (c) for (let i = 0; i < c.pts.length; i++) if (near(c.pts[i]) < 9) return { type: 'control', key: k, i };
+  }
+  for (const p of m.points) if (near(p) < 9) return { type: 'point', id: p.id };
+  for (const k of Object.keys(m.edges)) {
+    const [a, b] = BM.ends(k), pts = BM.samples(m, a, b, 48, P).map(toScreen);
+    for (let i = 1; i < pts.length; i++) if (BM.segDist(s, pts[i - 1], pts[i]).d < 6) return { type: 'edge', key: k };
+  }
+  const w = toWorld(s);
+  for (const b of m.blocks) if (BM.inside(w, BM.blockEdges(b).flatMap(([a, c]) => BM.samples(m, a, c, 24, P)))) return { type: 'block', id: b.id };
+  return null;
+}
+function extrudeCorners(d) {
+  const P = BM.pmap(m), A = P.get(d.a), B = P.get(d.b);
+  const dx = B.x - A.x, dy = B.y - A.y, l = Math.hypot(dx, dy), nx = dy / l, ny = -dx / l; // outward normal
+  let dist = (d.to.x - (A.x + B.x) / 2) * nx + (d.to.y - (A.y + B.y) / 2) * ny;
+  const s = parseFloat($('snap').value); if (s > 0) dist = Math.round(dist / s) * s;
+  dist = Math.max(0, dist);
+  const shift = p => ({ x: +(p.x + nx * dist).toPrecision(12), y: +(p.y + ny * dist).toPrecision(12) });
+  return [{ x: A.x, y: A.y }, shift(A), shift(B), { x: B.x, y: B.y }];
+}
+const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+function makeBlock(corners) {
+  commit(() => {
+    const ids = corners.map(p => BM.addPoint(m, p.x, p.y, 1e-6 / Math.max(1, view.s)));
+    const b = BM.addBlock(m, ids);
+    if (b) sel = { type: 'block', id: b.id };
+  });
+}
+function radiusTo(c, w) {
+  const d = Math.hypot(w.x - c.x, w.y - c.y), s = parseFloat($('snap').value);
+  return s > 0 ? +(Math.round(d / s) * s).toPrecision(12) : d;
+}
+/* Add a multi-block shape and leave its outline selected, ready for a patch. */
+function makeShape(add, failure) {
+  let keys = null;
+  commit(() => { keys = add(); if (keys) sel = { type: 'edge', keys }; });
+  if (keys) $('side').scrollTop = 0; // show the patch chooser
+  if (!keys && failure) alertLine(failure);
+}
+cv.addEventListener('pointerdown', e => {
+  cv.focus(); cv.setPointerCapture(e.pointerId);
+  const s = pos(e), w = toWorld(s); mouse = w;
+  if (e.button === 1 || e.button === 2) { drag = { type: 'pan', s, v: { ...view } }; return; }
+  if (tool === 'rect') { const a = snapped(w); drag = { type: 'rect', a, b: a }; }
+  else if (tool === 'circle') { const a = snapped(w); drag = { type: 'circle', a, r: 0 }; }
+  else if (tool === 'triangle') {
+    const p = snapped(w);
+    if (!pending.some(q => q.x === p.x && q.y === p.y)) pending.push(p);
+    if (pending.length === 3) { const c = pending; pending = []; makeShape(() => BM.addTriangle(m, c), 'Those three points are in a line.'); }
+  }
+  else if (tool === 'quad') {
+    const p = snapped(w);
+    if (!pending.some(q => q.x === p.x && q.y === p.y)) pending.push(p);
+    if (pending.length === 4) { const c = pending; pending = []; makeBlock(c); }
+  } else if (tool === 'extrude') {
+    const h = pick(s);
+    if (h && h.type === 'edge') {
+      const list = BM.edgeUse(m).get(h.key);
+      if (list.length === 1) drag = { type: 'extrude', a: list[0].a, b: list[0].b, to: w };
+    }
+  } else {
+    const h = pick(s);
+    if (!h) { sel = null; drag = { type: 'pan', s, v: { ...view } }; refresh(); return; }
+    if (h.type === 'control') drag = { type: 'control', key: h.key, i: h.i, before: snapshot() };
+    else if (h.type === 'edge') {
+      if (e.shiftKey && sel && sel.type === 'edge')
+        sel = { type: 'edge', keys: sel.keys.includes(h.key) ? sel.keys.filter(k => k !== h.key) : sel.keys.concat(h.key) };
+      else sel = { type: 'edge', keys: [h.key] };
+      refresh();
+    } else {
+      sel = { type: h.type, id: h.id };
+      if (h.type === 'point') drag = { type: 'point', id: h.id, s, before: snapshot(), moved: false };
+      refresh();
+    }
+  }
+  draw();
+});
+cv.addEventListener('pointermove', e => {
+  const s = pos(e); mouse = toWorld(s);
+  if (drag) {
+    if (drag.type === 'pan') { view.x = drag.v.x - (s.x - drag.s.x) / view.s; view.y = drag.v.y + (s.y - drag.s.y) / view.s; }
+    else if (drag.type === 'rect') drag.b = snapped(mouse);
+    else if (drag.type === 'circle') drag.r = radiusTo(drag.a, mouse);
+    else if (drag.type === 'extrude') drag.to = mouse;
+    else if (drag.type === 'point') {
+      if (drag.moved || Math.hypot(s.x - drag.s.x, s.y - drag.s.y) > 3) {
+        drag.moved = true;
+        const p = m.points.find(q => q.id === drag.id), q = snapped(mouse); p.x = q.x; p.y = q.y;
+        report = BM.validate(m);
+      }
+    } else if (drag.type === 'control') { const q = snapped(mouse); m.edges[drag.key].curve.pts[drag.i] = q; report = BM.validate(m); }
+  }
+  draw();
+});
+cv.addEventListener('pointerup', () => {
+  const d = drag; drag = null;
+  if (!d) return;
+  if (d.type === 'rect') {
+    if (d.a.x !== d.b.x && d.a.y !== d.b.y) makeBlock([d.a, { x: d.b.x, y: d.a.y }, d.b, { x: d.a.x, y: d.b.y }]);
+  } else if (d.type === 'circle') {
+    if (d.r > 0) {
+      if (m.mode === 'axi' && d.a.y - d.r <= 0) alertLine('In axisymmetric mode the circle must stay above the axis.');
+      else makeShape(() => BM.addCircle(m, d.a.x, d.a.y, d.r));
+    }
+  } else if (d.type === 'extrude') {
+    const c = extrudeCorners(d);
+    if (Math.hypot(c[1].x - c[0].x, c[1].y - c[0].y) > 0) makeBlock(c);
+  } else if (d.type === 'point' && d.moved) {
+    const p = m.points.find(q => q.id === d.id);
+    const o = m.points.find(q => q.id !== d.id && Math.hypot(q.x - p.x, q.y - p.y) < 1e-9);
+    if (o && BM.mergePoints(m, d.id, o.id)) sel = { type: 'point', id: o.id };
+    remember(d.before); refresh();
+  } else if (d.type === 'control') { if (snapshot() !== d.before) remember(d.before); refresh(); }
+  draw();
+});
+cv.addEventListener('pointercancel', () => { drag = null; refresh(); });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('pointerleave', () => { mouse = null; draw(); });
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  const s = pos(e), before = toWorld(s);
+  view.s *= Math.exp(-e.deltaY * 0.0012);
+  const after = toWorld(s); view.x += before.x - after.x; view.y += before.y - after.y;
+  draw();
+}, { passive: false });
+
+/* ---------- side panel ---------- */
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const k in attrs || {}) {
+    if (k.startsWith('on')) n.addEventListener(k.slice(2), attrs[k]);
+    else if (k in n && k !== 'list') n[k] = attrs[k]; else n.setAttribute(k, attrs[k]);
+  }
+  n.append(...kids.filter(x => x !== null && x !== undefined && x !== false));
+  return n;
+}
+const row = (label, ctl) => { ctl.setAttribute('aria-label', label); return el('label', { className: 'row' }, el('span', {}, label), ctl); };
+const card = (title, ...kids) => el('div', { className: 'card' }, el('h2', {}, title), ...kids);
+const numberInput = (value, on, attrs) => el('input', Object.assign({ type: 'number', step: 'any', value,
+  onchange: e => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) commit(() => on(v)); else refresh(); } }, attrs));
+const select = (options, value, on) => {
+  const s = el('select', { onchange: e => on(e.target.value) }, ...options.map(o => Array.isArray(o) ? el('option', { value: o[0] }, o[1]) : el('option', { value: o }, o)));
+  s.value = value; return s;
+};
+const yName = () => m.mode === 'axi' ? 'r' : 'y';
+
+function newPatch() {
+  let i = 1; while (m.patches.some(p => p.name === 'patch' + i)) i++;
+  m.patches.push({ name: 'patch' + i, type: 'wall' });
+  return 'patch' + i;
+}
+
+function selectionCard() {
+  if (!sel) return card('Selection', el('p', { className: 'note' }, 'Nothing selected.'));
+  if (sel.type === 'point') {
+    const p = m.points.find(q => q.id === sel.id);
+    return card('Vertex', row('x', numberInput(p.x, v => { p.x = v; })), row(yName(), numberInput(p.y, v => { p.y = v; })),
+      el('p', { className: 'note' }, 'Drag it onto another vertex to weld them.'));
+  }
+  if (sel.type === 'block') {
+    const i = m.blocks.findIndex(b => b.id === sel.id), b = m.blocks[i];
+    const [a, bb, , d] = b.v, kx = BM.ekey(a, bb), ky = BM.ekey(a, d);
+    const count = (k, label) => row(label, numberInput(m.edges[k].n, v => BM.setDiscretisation(m, k, { n: Math.max(1, Math.round(v)) }), { min: 1, step: 1 }));
+    return card('Block B' + i,
+      count(kx, 'nx (x1)'), count(ky, 'ny (x2)'),
+      el('p', { className: 'note' }, 'x1 starts along the lower-left edge. Counts carry through every linked block. Select an edge to set grading.'),
+      el('div', { className: 'pair' }, el('button', { onclick: () => { sel = { type: 'edge', keys: [kx] }; refresh(); } }, 'Grade x1'),
+        el('button', { onclick: () => { sel = { type: 'edge', keys: [ky] }; refresh(); } }, 'Grade x2')),
+      row('Zone', select([['', '(none)'], ...Object.keys(m.zones).map(z => [z, z]), ['\u0000new', 'New zone…']], b.zone || '', v => commit(() => {
+        const z = v === '\u0000new' ? newZone() : v;
+        if (z) b.zone = z; else delete b.zone;
+      }))),
+      el('button', { onclick: () => commit(() => { BM.removeBlock(m, b.id); }) }, 'Delete block'));
+  }
+  const use = BM.edgeUse(m), keys = sel.keys, k = keys[0], e = m.edges[k];
+  const outer = keys.filter(x => use.get(x).length === 1);
+  const kids = [];
+  if (outer.length) {
+    const opts = [['', '(none)'], ...m.patches.map(p => [p.name, p.name]), ['\u0000new', 'New patch…']];
+    const cur = outer.every(x => m.boundary[x] === m.boundary[outer[0]]) ? m.boundary[outer[0]] || '' : '';
+    kids.push(row('Patch', select(opts, cur, v => commit(() => {
+      const name = v === '\u0000new' ? newPatch() : v;
+      for (const x of outer) if (name) m.boundary[x] = name; else delete m.boundary[x];
+    }))));
+  } else {
+    kids.push(el('p', { className: 'note' }, 'Internal face: never written to the boundary.'));
+    if (keys.length === 1) kids.push(row('Baffle name', el('input', { value: m.baffles[k] || '', placeholder: 'none', title: 'Makes this edge a thin wall (membrane, plate, weir) using createBaffles',
+      onchange: ev => commit(() => { const v = ev.target.value.trim(); if (v) m.baffles[k] = v; else delete m.baffles[k]; }) })));
+  }
+  if (keys.length > 1) return card(`${keys.length} edges`, ...kids);
+
+  const [lo, hi] = BM.ends(k), P = BM.pmap(m), A = P.get(lo), B = P.get(hi);
+  const fmt = p => `(${+p.x.toPrecision(5)}, ${+p.y.toPrecision(5)})`;
+  kids.push(el('p', { className: 'note' }, `From ${fmt(A)} to ${fmt(B)}. The arrow shows the grading direction. Dashed edges share its cells and grading.`));
+  kids.push(row('Cells', numberInput(e.n, v => BM.setDiscretisation(m, k, { n: Math.max(1, Math.round(v)) }), { min: 1, step: 1 })));
+  if (e.g.length === 1) kids.push(row('Expansion', numberInput(+e.g[0][2].toPrecision(8), v => BM.setDiscretisation(m, k, { g: [[1, 1, v]] }), { title: 'Last cell size / first cell size, measured in the direction shown above' })));
+  const text = e.g.map(s => s.map(v => +v.toPrecision(8)).join(' ')).join('\n');
+  kids.push(el('div', { className: 'note' }, 'Grading sections, one per line: length, cells, expansion'),
+    el('textarea', { rows: Math.max(2, e.g.length + 1), value: text, 'aria-label': 'Grading sections', onchange: ev => {
+      const sec = ev.target.value.trim().split('\n').map(l => l.trim().split(/\s+/).map(Number));
+      if (sec.every(s => s.length === 3 && s.every(v => v > 0))) commit(() => BM.setDiscretisation(m, k, { g: sec }));
+      else alertLine('Each line needs three positive numbers.');
+    } }),
+    el('div', { className: 'pair' },
+      el('button', { onclick: () => commit(() => BM.setDiscretisation(m, k, { g: BM.flipGrading(e.g) })) }, 'Reverse'),
+      el('button', { onclick: () => commit(() => BM.setDiscretisation(m, k, { g: [[0.5, 0.5, 4], [0.5, 0.5, 0.25]] })) }, 'Fine at both ends')));
+  kids.push(row('Shape', select([['', 'straight'], 'arc', 'spline', 'polyLine'], e.curve ? e.curve.type : '', v => commit(() => {
+    if (!v) { e.curve = null; return; }
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, ox = -(B.y - A.y) * 0.15, oy = (B.x - A.x) * 0.15;
+    const user = [...use.get(k)][0], s = user.a === lo ? -1 : 1; // bulge out of the block
+    const keep = e.curve && e.curve.pts.length;
+    e.curve = { type: v, pts: keep ? (v === 'arc' ? [e.curve.pts[0]] : e.curve.pts) : [{ x: mx + s * ox, y: my + s * oy }] };
+  }))));
+  if (e.curve) {
+    e.curve.pts.forEach((p, i) => kids.push(el('div', { className: 'pair' },
+      numberInput(+p.x.toPrecision(10), v => { p.x = v; }, { 'aria-label': 'control x' }),
+      numberInput(+p.y.toPrecision(10), v => { p.y = v; }, { 'aria-label': 'control ' + yName() }),
+      e.curve.type !== 'arc' && el('button', { title: 'Remove point', onclick: () => commit(() => { e.curve.pts.splice(i, 1); if (!e.curve.pts.length) e.curve = null; }) }, '×'))));
+    if (e.curve.type !== 'arc') kids.push(el('button', { onclick: () => commit(() => {
+      const last = e.curve.pts[e.curve.pts.length - 1];
+      e.curve.pts.push({ x: (last.x + B.x) / 2, y: (last.y + B.y) / 2 });
+    }) }, 'Add control point'));
+  }
+  return card('Edge', ...kids);
+}
+
+const PRESETS = {
+  ke: ['k-epsilon, wall functions', 50, '30 to 300'],
+  sstLow: ['k-omega SST, resolved wall', 1, 'about 1'],
+  sstWF: ['k-omega SST, wall functions', 50, '30 to 300'],
+  kwLow: ['k-omega, resolved wall', 1, 'about 1'],
+  keLow: ['low-Re k-epsilon, resolved wall', 1, 'about 1'],
+  custom: ['custom y+', 30, 'your choice']
+};
+const wall = { model: 'sstLow', resolve: 'velocity', Pr: 0.71, Sc: 1, yPlus: 1, flow: 'duct', U: 1, nu: 1.5e-5, L: 1, ratio: 1.2, maxSize: 0, at: 'auto' };
+try { Object.assign(wall, JSON.parse(localStorage.getItem(KEY + '-wall') || '{}')); } catch (e) { /* defaults */ }
+if (!PRESETS[wall.model]) wall.model = 'sstLow';
+
+function wallCard() {
+  const set = (key, v) => { wall[key] = v; try { localStorage.setItem(KEY + '-wall', JSON.stringify(wall)); } catch (e) { /* ignore */ } renderSide(); };
+  const field = (key, label, title) => row(label, el('input', { type: 'number', step: 'any', min: 0, value: wall[key], title: title || '',
+    onchange: e => { const v = parseFloat(e.target.value); set(key, Number.isFinite(v) && v >= 0 ? v : wall[key]); } }));
+  const r = BMCH.layerHeight(wall);
+  const kids = [
+    row('Approach', select(Object.entries(PRESETS).map(([k, v]) => [k, v[0]]), wall.model, v => { wall.yPlus = PRESETS[v][1]; set('model', v); })),
+    field('yPlus', 'Target y+', 'Usual range: ' + PRESETS[wall.model][2]),
+    row('Flow', select([['duct', 'internal (pipe, duct)'], ['plate', 'external (flat plate)']], wall.flow, v => set('flow', v))),
+    field('U', 'U (m/s)'), field('nu', 'nu (m\u00b2/s)', 'Kinematic viscosity: air about 1.5e-5, water about 1e-6'),
+    field('L', 'Re length (m)', 'Hydraulic diameter for internal flow; distance along the plate for external flow'),
+    row('Resolve', select([['velocity', 'velocity layer'], ['heat', 'velocity + thermal'], ['species', 'velocity + species'], ['both', 'all three']], wall.resolve, v => set('resolve', v))),
+    wall.resolve === 'heat' || wall.resolve === 'both' ? field('Pr', 'Prandtl no.') : null,
+    wall.resolve === 'species' || wall.resolve === 'both' ? field('Sc', 'Schmidt no.') : null,
+    field('ratio', 'Growth ratio', 'Largest size ratio of neighbouring cells'),
+    field('maxSize', 'Max cell (m)', '0 = keep growing to the far end')];
+  if (!r) kids.push(el('p', { className: 'note' }, 'Enter positive values.'));
+  else {
+    kids.push(el('p', { className: 'note', id: 'wallResult' }, (r.laminar
+      ? `Re = ${Math.round(r.Re)}: treated as laminar (10 cells across the thinnest layer). `
+      : `Re = ${r.Re.toExponential(2)}. `) + `First cell height about ${r.height.toExponential(3)} m.` +
+      (r.factor < 1 ? ` Thinned by ${r.factor.toFixed(3)} for heat or species.` : '') +
+      (r.wallFunctions && wall.resolve !== 'velocity' ? ' With wall functions, Pr and Sc do not change the cell; use y+ about 1 to resolve those layers.' : '')));
+    const k = sel && sel.type === 'edge' && sel.keys.length === 1 ? sel.keys[0] : null;
+    if (!k) kids.push(el('p', { className: 'note' }, 'Select one edge that runs away from a wall, then apply.'));
+    else {
+      const found = BM.wallEnds(m, k), at = wall.at === 'auto' ? found : wall.at;
+      kids.push(row('Wall at', select([['auto', 'auto (' + ({ start: 'arrow tail', end: 'arrow head', both: 'both ends' }[found] || 'none found') + ')'],
+        ['start', 'arrow tail'], ['end', 'arrow head'], ['both', 'both ends']], wall.at, v => set('at', v))));
+      const res = at && BM.wallGrading({ length: BM.edgeLength(m, k) * m.scale, height: r.height, ratio: wall.ratio, maxSize: wall.maxSize, wall: at });
+      if (!at) kids.push(el('p', { className: 'note' }, 'No wall patch touches this edge. Assign one, or choose the end.'));
+      else if (!res) kids.push(el('p', { className: 'note' }, 'The growth ratio must be 1 or more.'));
+      else if (res.error) kids.push(el('p', { className: 'note' }, res.error));
+      else {
+        // grading is relative, so linked edges of other lengths get a different first cell
+        const ch = BM.chains(m), lens = ch.members[ch.root[k]].map(x => BM.edgeLength(m, x)), own = BM.edgeLength(m, k);
+        const lo = Math.min(...lens) / own, hi = Math.max(...lens) / own;
+        kids.push(el('p', { className: 'note' }, `${res.n} cells, growth ${res.ratio.toFixed(3)}.` +
+          (hi - lo > 0.01 ? ` Linked edges differ in length, so y+ on them ranges from about ${(wall.yPlus * lo).toPrecision(2)} to ${(wall.yPlus * hi).toPrecision(2)}.` : '')));
+        kids.push(el('button', { id: 'bWall', onclick: () => commit(() => BM.setDiscretisation(m, k, { n: res.n, g: res.g })) }, 'Apply to selected edge'));
+      }
+    }
+  }
+  kids.push(el('p', { className: 'note' }, 'A flat-plate or pipe estimate. Check the real y+ after solving.'));
+  return card('Near-wall sizing (y+)', ...kids);
+}
+
+function newZone() {
+  let i = 1; while (m.zones['zone' + i]) i++;
+  m.zones['zone' + i] = { kind: 'fluid' };
+  return 'zone' + i;
+}
+function zonesCard() {
+  const kids = Object.entries(m.zones).map(([z, info]) => {
+    const name = el('input', { value: z, 'aria-label': 'Zone name', onchange: e => commit(() => {
+      const to = e.target.value.trim();
+      if (!to || m.zones[to]) return;
+      m.zones[to] = info; delete m.zones[z];
+      for (const b of m.blocks) if (b.zone === z) b.zone = to;
+    }) });
+    const num2 = (label, key, obj) => row(label, numberInput(obj[key], v => { obj[key] = v; }));
+    return el('div', {}, el('div', { className: 'pair' }, name,
+      select(['fluid', 'porous', 'solid'], info.kind, v => commit(() => { info.kind = v; if (v === 'porous' && !info.dp) { info.dp = 0.003; info.eps = 0.4; } })),
+      el('button', { title: 'Delete zone', onclick: () => commit(() => { delete m.zones[z]; for (const b of m.blocks) if (b.zone === z) delete b.zone; }) }, '×')),
+      info.kind === 'porous' ? num2('dp (m)', 'dp', info) : null,
+      info.kind === 'porous' ? num2('Porosity', 'eps', info) : null,
+      el('label', { className: 'note' }, el('input', { type: 'checkbox', checked: !!info.source, onchange: e => commit(() => { if (e.target.checked) info.source = { field: 'T', value: 1 }; else delete info.source; }) }), ' volume source'),
+      info.source ? row('Field', el('input', { value: info.source.field, onchange: e => commit(() => { info.source.field = e.target.value.trim(); }) })) : null,
+      info.source ? num2('Per m³', 'value', info.source) : null);
+  });
+  kids.push(el('button', { onclick: () => commit(() => { newZone(); }) }, 'Add zone'));
+  kids.push(el('label', { className: 'note', style: 'display:block' }, el('input', { type: 'checkbox', checked: m.multiRegion, onchange: e => commit(() => { m.multiRegion = e.target.checked; }) }), ' Multi-region (conjugate heat)'));
+  kids.push(el('p', { className: 'note' }, 'Select a block to put it in a zone.'));
+  return card('Zones', ...kids);
+}
+
+function patchesCard() {
+  const kids = m.patches.map(p => {
+    const name = el('input', { value: p.name, 'aria-label': 'Patch name', onchange: e => commit(() => BM.renamePatch(m, p.name, e.target.value.trim())) });
+    const line = el('div', { className: 'pair' }, name,
+      select(BM.BOUNDARY_TYPES, p.type, v => commit(() => { p.type = v; if (v !== 'cyclic') delete p.neighbour; })),
+      el('button', { title: 'Delete patch', onclick: () => commit(() => {
+        m.patches = m.patches.filter(q => q !== p);
+        for (const k in m.boundary) if (m.boundary[k] === p.name) delete m.boundary[k];
+        m.merge = m.merge.filter(pr => !pr.includes(p.name));
+      }) }, '×'));
+    if (p.type !== 'cyclic') return line;
+    return el('div', {}, line, row('neighbour', select([['', '(choose)'], ...m.patches.filter(q => q !== p).map(q => [q.name, q.name])], p.neighbour || '', v => commit(() => {
+      p.neighbour = v || undefined;
+      const o = m.patches.find(q => q.name === v);
+      if (o) { o.type = 'cyclic'; o.neighbour = p.name; }
+    }))));
+  });
+  kids.push(el('button', { onclick: () => commit(() => { newPatch(); }) }, 'Add patch'));
+  kids.push(el('p', { className: 'note' }, m.mode === 'axi' ? 'wedgeFront and wedgeBack are added for you.'
+    : 'Front and back faces are added for you (set their type under Case).'));
+  const names = m.patches.map(p => p.name);
+  kids.push(el('h2', {}, 'mergePatchPairs'));
+  m.merge.forEach((pr, i) => kids.push(el('div', { className: 'pair' },
+    select(names, pr[0], v => commit(() => { pr[0] = v; })), select(names, pr[1], v => commit(() => { pr[1] = v; })),
+    el('button', { title: 'Remove pair', onclick: () => commit(() => { m.merge.splice(i, 1); }) }, '×'))));
+  kids.push(el('button', { disabled: names.length < 2, onclick: () => commit(() => { m.merge.push([names[0], names[1]]); }) }, 'Add merge pair'));
+  return card('Patches', ...kids);
+}
+
+function caseCard() {
+  const kids = [row('Type', select([['planar', '2D / extruded'], ['axi', 'Axisymmetric wedge']], m.mode, v => commit(() => { m.mode = v; }))),
+    row('Scale', numberInput(m.scale, v => { m.scale = v; }, { title: 'convertToMeters' }))];
+  if (m.mode === 'axi') kids.push(row('Wedge angle', numberInput(m.wedgeAngle, v => { m.wedgeAngle = v; })),
+    el('p', { className: 'note' }, 'x is the axis and y is the radius. Vertices at y = 0 are collapsed.'));
+  else kids.push(row(m.sideType === 'inout' ? 'Length' : 'Thickness', numberInput(m.thickness, v => { m.thickness = v; })),
+    row('Front/back', select(BM.SIDE_TYPES.map(t => [t, t === 'inout' ? 'inlet and outlet (pipe)' : t]), m.sideType, v => commit(() => { m.sideType = v; if (v === 'empty') m.nz = 1; }))),
+    m.sideType === 'inout' && el('div', { className: 'pair' }, ...[0, 1].map(i => el('input', { value: m.sideNames[i], 'aria-label': i ? 'Front patch name' : 'Back patch name', onchange: e => commit(() => { m.sideNames[i] = e.target.value.trim(); }) }))),
+    m.sideType !== 'empty' && row('nz', numberInput(m.nz, v => { m.nz = Math.max(1, Math.round(v)); }, { min: 1, step: 1 })));
+  return card('Case', ...kids);
+}
+
+function problemsCard() {
+  const item = (cls, label) => p => el('button', { className: 'issue ' + cls, onclick: () => {
+    const r = p.ref || {};
+    if (r.block) sel = { type: 'block', id: r.block }; else if (r.point) sel = { type: 'point', id: r.point }; else if (r.edge) sel = { type: 'edge', keys: [r.edge] };
+    refresh();
+  } }, label + ': ' + p.msg);
+  const all = [...report.errors.map(item('e', 'Error')), ...report.warnings.map(item('w', 'Warning'))];
+  return card('Checks', ...(all.length ? all : [el('p', { className: 'note' }, 'No topology problems found. Still run checkMesh.')]));
+}
+
+function renderSide() {
+  const top = $('side').scrollTop;
+  $('side').replaceChildren(selectionCard(), wallCard(), problemsCard(), zonesCard(), patchesCard(), caseCard());
+  $('side').scrollTop = top;
+}
+
+/* ---------- files ---------- */
+let flashTimer;
+function alertLine(t) { $('status').textContent = t; $('status').style.color = 'var(--bad)'; clearTimeout(flashTimer); flashTimer = setTimeout(refresh, 3500); }
+let downloads; // Claude artifact capability, when the page runs as one
+if (window.claude && window.claude.use) window.claude.use('downloads').then(d => { downloads = d; });
+async function save(filename, data) {
+  if (window.claude && window.claude.use) {
+    if (!downloads) return alertLine('Downloading is unavailable here. Use Copy instead.');
+    try { await downloads.save({ filename: filename.includes('.') ? filename : filename + '.txt', data }); }
+    catch (e) { if (e.code !== 'declined') alertLine('Could not save the file.'); }
+    return;
+  }
+  const a = el('a', { href: URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' })), download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('bSave').onclick = () => save('blockmesh-project.json', JSON.stringify(m, null, 1));
+$('bOpen').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try { replace(BM.load(await f.text()), true); } catch (err) { alertLine(err.message); }
+};
+$('bNew').onclick = () => replace(BM.newModel(), true);
+for (const name in BMEX.examples) $('examples').append(el('option', { value: name }, name));
+$('examples').onchange = e => { if (e.target.value) replace(BMEX.examples[e.target.value](), true); e.target.value = ''; };
+$('bDict').onclick = () => {
+  const ok = !report.errors.length;
+  $('dict').textContent = ok ? BM.exportDict(m) : 'Fix these errors first:\n\n' + report.errors.map(e => '- ' + e.msg).join('\n');
+  $('bCopy').disabled = $('bDown').disabled = !ok;
+  $('bCopy').textContent = 'Copy';
+  $('dlg').showModal();
+};
+$('bCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('dict').textContent); $('bCopy').textContent = 'Copied'; }
+  catch (e) { const r = document.createRange(); r.selectNodeContents($('dict')); getSelection().removeAllRanges(); getSelection().addRange(r); $('bCopy').textContent = 'Press Ctrl+C'; }
+};
+$('bDown').onclick = () => { $('dlg').close(); save('blockMeshDict', $('dict').textContent); };
+$('bClose').onclick = () => $('dlg').close();
+
+/* ---------- toolbar and keys ---------- */
+function setTool(t) {
+  tool = t; pending = []; drag = null;
+  document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  draw();
+}
+document.querySelectorAll('[data-tool]').forEach(b => { b.onclick = () => setTool(b.dataset.tool); });
+$('bUndo').onclick = () => step(undo, redo);
+$('bRedo').onclick = () => step(redo, undo);
+$('bFit').onclick = () => { fit(); draw(); };
+$('showMesh').onchange = draw; $('snap').onchange = draw;
+addEventListener('keydown', e => {
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || $('dlg').open || $('tdlg').open) return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); step(redo, undo); }
+  else if (e.ctrlKey || e.metaKey) return;
+  else if (k === 'v') setTool('select'); else if (k === 'r') setTool('rect'); else if (k === 'q') setTool('quad'); else if (k === 'e') setTool('extrude'); else if (k === 'c') setTool('circle'); else if (k === 't') setTool('triangle');
+  else if (k === 'f') { fit(); draw(); }
+  else if (k === 'escape') { pending = []; drag = null; sel = null; refresh(); }
+  else if ((k === 'delete' || k === 'backspace') && sel && sel.type === 'block') { e.preventDefault(); commit(() => { BM.removeBlock(m, sel.id); }); }
+});
+new ResizeObserver(() => { if (m) draw(); }).observe($('wrap'));
+
+/* ---------- 2D / 3D ---------- */
+function show3D(on) {
+  $('wrap').classList.toggle('three', on); $('b3d').classList.toggle('on', on); $('b2d').classList.toggle('on', !on);
+  view3d.show(on); if (!on) draw(); else $('hint').textContent = 'Drag to rotate, Shift-drag to pan, scroll to zoom. Edit in 2D; this view follows. Cells are a preview.';
+}
+$('b2d').onclick = () => show3D(false);
+$('b3d').onclick = () => show3D(true);
+document.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click', () => show3D(false)));
+
+BMTools({ model: () => m, commit, replace, save, el, select, report: () => report });
+
+/* ---------- start ---------- */
+let start;
+try { const t = localStorage.getItem(KEY); if (t) start = BM.load(t); } catch (e) { /* no saved work */ }
+m = start || BMEX.examples['Backward-facing step']();
+setTool('select'); fit(); refresh();
+})();
