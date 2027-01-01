@@ -18,30 +18,32 @@ window.BMView3D = function (canvas, model, ok) {
     loc = { p: gl.getAttribLocation(prog, 'p'), c: gl.getAttribLocation(prog, 'c'), M: gl.getUniformLocation(prog, 'M') };
   }
 
+  /* Layered meshes: only the faces on the boundary, including the surfaces of solid bodies. */
   /* Build surface triangles and mesh lines, centred and scaled to fit a unit sphere. */
   function build() {
     const m = model(), axi = m.mode === 'axi', revolve = axi && $('o3revolve').checked;
     $('o3rev').hidden = !axi; $('o3thick').hidden = axi;
     const T = [], L = [], tc = [], lc = [], legend = new Map();
     if (!m.blocks.length || !ok()) return { T, tc, L, lc, legend };
-    const depth = m.thickness * Math.pow(10, parseFloat($('o3depth').value));
+    const stretch = Math.pow(10, parseFloat($('o3depth').value));
+    const layersOf = b => {
+      if (axi) return layers;
+      const z = BM.extrusion(m, b), n = Math.min(z.nz, 100);
+      return Array.from({ length: n + 1 }, (_, i) => stretch * (z.z0 + z.h * i / n));
+    };
     // the third coordinate: layer positions (z for extrusion, angle for wedge)
     let layers;
     if (axi) {
       const a0 = revolve ? 0 : -m.wedgeAngle * Math.PI / 360, a1 = revolve ? 1.5 * Math.PI : -a0, n = revolve ? 36 : 1;
       layers = Array.from({ length: n + 1 }, (_, i) => a0 + (a1 - a0) * i / n);
-    } else {
-      const n = Math.min(m.nz, 100);
-      layers = Array.from({ length: n + 1 }, (_, i) => depth * i / n);
     }
     const at = (q, w) => axi ? [q.x, q.y * Math.cos(w), q.y * Math.sin(w)] : [q.x, q.y, w];
     const quad = (a, b, c, d, col) => { for (const p of [a, b, c, a, c, d]) { T.push(...p); tc.push(...col); } };
     const line = (a, b) => { L.push(...a, ...b); for (let i = 0; i < 2; i++) lc.push(0.12, 0.14, 0.17); };
     const meshOn = $('o3mesh').checked;
     const cap = Math.min(400, Math.max(40, Math.floor(600 / Math.sqrt(m.blocks.length))));
-    const ends = [layers[0], layers[layers.length - 1]];
-    const caps = axi ? 'wedge faces' : m.sideType === 'empty' ? 'front and back (empty)' : 'front and back';
-    legend.set(caps, NEUTRAL);
+        const caps = axi ? 'wedge faces' : m.sideType === 'empty' ? 'front and back (empty)' : 'front and back';
+    if (!BM.layered(m)) legend.set(caps, NEUTRAL);
     for (const b of m.blocks) {
       const G = BM.blockGrid(m, b, cap), nx = G.length - 1, ny = G[0].length - 1;
       let fill = NEUTRAL;
@@ -50,32 +52,61 @@ window.BMView3D = function (canvas, model, ok) {
         fill = [[0.93, 0.76, 0.58], [0.62, 0.86, 0.70], [0.80, 0.68, 0.91], [0.62, 0.84, 0.89], [0.92, 0.66, 0.76], [0.80, 0.88, 0.60]][i % 6];
         legend.set('zone ' + b.zone, fill);
       }
-      ends.forEach(w => {
+      const own = layersOf(b);
+      (BM.layered(m) ? [] : [own[0], own[own.length - 1]]).forEach(w => {
         for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) quad(at(G[i][j], w), at(G[i + 1][j], w), at(G[i + 1][j + 1], w), at(G[i][j + 1], w), fill);
         for (let i = 0; i <= nx; i++) for (let j = 0; j < ny; j++) if (meshOn || i === 0 || i === nx) line(at(G[i][j], w), at(G[i][j + 1], w));
         for (let j = 0; j <= ny; j++) for (let i = 0; i < nx; i++) if (meshOn || j === 0 || j === ny) line(at(G[i][j], w), at(G[i + 1][j], w));
       });
     }
+    function layeredFaces() {
+      const z = BM.levels(m), walls = $('o3walls').checked, grids = new Map();
+      const grid = b => grids.get(b.id) || grids.set(b.id, BM.blockGrid(m, b, cap)).get(b.id);
+      for (const f of BM.layerFaces(m)) {
+        const G = grid(f.block), nx = G.length - 1, ny = G[0].length - 1, isEnd = f.patch !== m.obstacle;
+        if (!f.side) {
+          const h = stretch * z[f.level], col = colourOf(f.patch);
+          for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) quad(at(G[i][j], h), at(G[i + 1][j], h), at(G[i + 1][j + 1], h), at(G[i][j + 1], h), col);
+          for (let i = 0; i <= nx; i++) for (let j = 0; j < ny; j++) if (meshOn || i === 0 || i === nx) line(at(G[i][j], h), at(G[i][j + 1], h));
+          for (let j = 0; j <= ny; j++) for (let i = 0; i < nx; i++) if (meshOn || j === 0 || j === ny) line(at(G[i][j], h), at(G[i + 1][j], h));
+          continue;
+        }
+        const [v0, v1, v2, v3] = f.block.v;
+        const pts = [[v0, v1, () => G.map(c => c[0])], [v1, v2, () => G[nx]], [v2, v3, () => G.map(c => c[ny]).reverse()], [v3, v0, () => G[0].slice().reverse()]]
+          .find(s => s[0] === f.a && s[1] === f.b)[2]();
+        // the walls switch hides the outer walls; the solid body stays
+        const show = walls || !isEnd, n = Math.min(m.layers[f.k].nz, 100), col = colourOf(f.patch);
+        const w = Array.from({ length: n + 1 }, (_, i) => stretch * (z[f.k] + m.layers[f.k].h * i / n));
+        for (let i = 0; i < pts.length - 1 && show; i++) for (let l = 0; l < n; l++) quad(at(pts[i], w[l]), at(pts[i + 1], w[l]), at(pts[i + 1], w[l + 1]), at(pts[i], w[l + 1]), col);
+        for (let i = 0; i < pts.length; i++) if ((show && meshOn) || i === 0 || i === pts.length - 1) line(at(pts[i], w[0]), at(pts[i], w[n]));
+        w.forEach((h, l) => { if ((show && meshOn) || l === 0 || l === n) for (let i = 0; i < pts.length - 1; i++) line(at(pts[i], h), at(pts[i + 1], h)); });
+      }
+    }
     const P = BM.pmap(m);
-    for (const [k, list] of BM.edgeUse(m)) {
+    const colourOf = name => {
+      if (!legend.has(name)) {
+        const idx = m.patches.findIndex(p => p.name === name);
+        legend.set(name, idx < 0 ? (name === m.obstacle ? [0.85, 0.35, 0.25] : [0.5, 0.5, 0.5]) : COLOURS[idx % COLOURS.length]);
+      }
+      return legend.get(name);
+    };
+    if (BM.layered(m)) layeredFaces();
+    else for (const [k, list] of BM.edgeUse(m)) {
       if (list.length !== 1) continue;
+      const walls = $('o3walls').checked, meshSide = meshOn && walls;   // without walls, only their outline is drawn
       const { block, a, b } = list[0];
       if (axi && Math.abs(P.get(a).y) < 1e-9 && Math.abs(P.get(b).y) < 1e-9) continue;
       const G = BM.blockGrid(m, block, cap), [v0, v1, v2, v3] = block.v;
       const sideOf = [[v0, v1, () => G.map(c => c[0])], [v1, v2, () => G[G.length - 1]], [v2, v3, () => G.map(c => c[c.length - 1]).reverse()], [v3, v0, () => G[0].slice().reverse()]];
       const pts = sideOf.find(s => s[0] === a && s[1] === b)[2]();
       const name = m.boundary[k] || 'unassigned';
-      if (!legend.has(name)) {
-        const idx = m.patches.findIndex(p => p.name === name);
-        legend.set(name, idx < 0 ? [0.5, 0.5, 0.5] : COLOURS[idx % COLOURS.length]);
-      }
-      const col = legend.get(name);
-      for (let i = 0; i < pts.length - 1; i++) for (let w = 0; w < layers.length - 1; w++)
-        quad(at(pts[i], layers[w]), at(pts[i + 1], layers[w]), at(pts[i + 1], layers[w + 1]), at(pts[i], layers[w + 1]), col);
-      for (let i = 0; i < pts.length; i++) if (meshOn || i === 0 || i === pts.length - 1)
-        for (let w = 0; w < layers.length - 1; w++) line(at(pts[i], layers[w]), at(pts[i], layers[w + 1]));
-      layers.forEach((w, n) => {
-        if (meshOn || n === 0 || n === layers.length - 1) for (let i = 0; i < pts.length - 1; i++) line(at(pts[i], w), at(pts[i + 1], w));
+      const col = colourOf(name), own = layersOf(block);
+      for (let i = 0; i < pts.length - 1; i++) for (let w = 0; w < own.length - 1 && walls; w++)
+        quad(at(pts[i], own[w]), at(pts[i + 1], own[w]), at(pts[i + 1], own[w + 1]), at(pts[i], own[w + 1]), col);
+      for (let i = 0; i < pts.length; i++) if (meshSide || i === 0 || i === pts.length - 1)
+        for (let w = 0; w < own.length - 1; w++) line(at(pts[i], own[w]), at(pts[i], own[w + 1]));
+      own.forEach((w, n) => {
+        if (meshSide || n === 0 || n === own.length - 1) for (let i = 0; i < pts.length - 1; i++) line(at(pts[i], w), at(pts[i + 1], w));
       });
     }
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -144,7 +175,7 @@ window.BMView3D = function (canvas, model, ok) {
   canvas.addEventListener('pointercancel', () => { drag = null; });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.max(0.2, Math.min(200, zoom * Math.exp(-e.deltaY * 0.0012))); render(); }, { passive: false });
-  for (const id of ['o3mesh', 'o3revolve', 'o3depth']) $(id).addEventListener('change', update);
+  for (const id of ['o3mesh', 'o3walls', 'o3revolve', 'o3depth']) $(id).addEventListener('change', update);
   $('o3reset').addEventListener('click', () => { yaw = -0.6; pitch = 0.45; zoom = 1; pan = [0, 0]; render(); });
   new ResizeObserver(render).observe(canvas);
   return { update, show(v) { on = v; update(); } };

@@ -12,7 +12,7 @@ const EPS = 1e-9;
 function newModel() {
   return { format: 'blockmesh-studio', version: 1, mode: 'planar', scale: 1, thickness: 0.1,
     nz: 1, sideType: 'empty', wedgeAngle: 5, points: [], blocks: [], edges: {}, patches: [],
-    boundary: {}, merge: [], zones: {}, baffles: {}, multiRegion: false, sideNames: ['inlet', 'outlet'],
+    boundary: {}, merge: [], layers: [], obstacle: 'obstacle', zones: {}, baffles: {}, multiRegion: false, sideNames: ['inlet', 'outlet'],
     fields: {}, nextId: 1, stamp: 1 };
 }
 
@@ -139,6 +139,7 @@ function addBlock(m, ids) {
   if (m.blocks.some(b => b.v.slice().sort().join() === set)) return null;
   const b = { id: m.nextId++, v: orient(m, ids) };
   m.blocks.push(b);
+  inherit(m, b);
   sync(m);
   return b;
 }
@@ -171,11 +172,76 @@ function mergePoints(m, from, to) {
   return true;
 }
 
+/* ---------- extrusion ---------- */
+/* Each block may carry its own start z, thickness and cells in z; otherwise the case values apply.
+   Blocks that share a corner must agree, because they share the extruded points too. */
+function extrusion(m, b) {
+  if (layered(m)) return { z0: 0, h: levels(m)[m.layers.length], nz: m.layers.reduce((s, l, k) => s + (present(b, k) ? l.nz : 0), 0) };
+  return { z0: b.z0 === undefined ? 0 : b.z0, h: b.h === undefined ? m.thickness : b.h,
+    nz: m.mode === 'axi' || m.sideType === 'empty' ? 1 : (b.nz === undefined ? m.nz : b.nz) };
+}
+/* Layers along z: the drawing is repeated in each, and any block can be solid (no cells) in any layer. */
+const layered = m => m.mode !== 'axi' && m.layers.length > 0;
+const present = (b, k) => !(b.off || []).includes(k);
+const levels = m => m.layers.reduce((z, l) => z.concat(z[z.length - 1] + l.h), [0]);
+function setSolid(m, ids, k, solid) {
+  for (const b of m.blocks) if (ids.includes(b.id)) {
+    const off = (b.off || []).filter(i => i !== k).concat(solid ? [k] : []).sort((a, c) => a - c);
+    if (off.length) b.off = off; else delete b.off;
+  }
+}
+/* Split layer k in two (or start layering), and remove a layer, keeping the solid marks in step. */
+function addLayer(m) {
+  if (!m.layers.length) {
+    m.layers = [{ h: m.thickness, nz: Math.max(1, m.sideType === 'empty' ? 10 : m.nz), r: 1 }];
+    if (m.sideType === 'empty') m.sideType = 'inout';
+  } else m.layers.push({ ...m.layers[m.layers.length - 1] });
+}
+function removeLayer(m, k) {
+  m.layers.splice(k, 1);
+  for (const b of m.blocks) if (b.off) {
+    b.off = b.off.filter(i => i !== k).map(i => i > k ? i - 1 : i);
+    if (!b.off.length) delete b.off;
+  }
+}
+/* Every boundary face of a layered mesh. */
+function layerFaces(m) {
+  const out = [], L = m.layers.length;
+  for (const [key, list] of edgeUse(m)) for (let k = 0; k < L; k++) {
+    const on = list.filter(u => present(u.block, k));
+    if (on.length !== 1) continue;
+    const { block, a, b } = on[0];
+    out.push({ side: true, edge: key, block, a, b, k, patch: list.length === 1 ? m.boundary[key] || 'unassigned' : m.obstacle });
+  }
+  const ends = sidePatches(m);
+  for (const block of m.blocks) for (let level = 0; level <= L; level++) {
+    const below = level > 0 && present(block, level - 1), above = level < L && present(block, level);
+    if (below === above) continue;
+    const end = level === 0 ? 'back' : level === L ? 'front' : null;
+    out.push({ block, level, up: below, patch: end ? ends.find(s => s.side === end || s.side === 'both').name : m.obstacle });
+  }
+  return out;
+}
+/* Set values on these blocks and everything joined to them through corners. A null value goes back to the case value. */
+function setExtrusion(m, ids, values) {
+  const blocks = new Set(m.blocks.filter(b => ids.includes(b.id))), points = new Set([...blocks].flatMap(b => b.v));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const b of m.blocks) if (!blocks.has(b) && b.v.some(v => points.has(v))) { blocks.add(b); b.v.forEach(v => points.add(v)); grew = true; }
+  }
+  for (const b of blocks) for (const [k, v] of Object.entries(values)) { if (v === null) delete b[k]; else b[k] = v; }
+}
+/* A block added onto existing ones takes their extrusion. */
+function inherit(m, block) {
+  const o = m.blocks.find(q => q !== block && q.v.some(v => block.v.includes(v)));
+  if (o) for (const k of ['z0', 'h', 'nz']) if (o[k] !== undefined) block[k] = o[k];
+}
+
 /* ---------- shapes made of several blocks ---------- */
 /* Append blocks together: addBlock would prune points that only a later block uses.
    Returns the outline edges of the new shape. */
 function addShape(m, quads) {
-  for (const ids of quads) m.blocks.push({ id: m.nextId++, v: orient(m, ids) });
+  for (const ids of quads) { const block = { id: m.nextId++, v: orient(m, ids) }; m.blocks.push(block); inherit(m, block); }
 }
 function outlineOf(quads) {
   const n = {};
@@ -463,7 +529,26 @@ function validate(m) {
   } else {
     if (!(m.thickness > 0)) err('Extrusion thickness must be positive.');
     if (!(Number.isInteger(m.nz) && m.nz >= 1)) err('nz must be a whole number, 1 or more.');
-    if (m.sideType === 'empty' && m.nz !== 1) err('A 2D case with empty front and back needs nz = 1.');
+    const at = new Map();
+    let clash = null;
+    if (layered(m)) {
+      if (m.sideType === 'empty') err('Layers make a 3D mesh, so front and back cannot be empty. Choose inlet and outlet, wall or patch in the Case tab.');
+      m.layers.forEach((l, k) => {
+        if (!(l.h > 0) || !(Number.isInteger(l.nz) && l.nz >= 1) || !(l.r > 0)) err(`Layer ${k + 1} needs a length and expansion above 0 and a whole number of cells.`);
+        if (m.blocks.length && !m.blocks.some(b => present(b, k))) err(`Every block is solid in layer ${k + 1}, so the layer has no cells.`);
+      });
+      for (const b of m.blocks) if (!m.layers.some((l, k) => present(b, k))) warn(`Block B${no.get(b.id)} is solid in every layer.`, { block: b.id });
+      if (!NAME.test(m.obstacle) || sidePatches(m).some(s => s.name === m.obstacle)) err(`The solid-surface patch name "${m.obstacle}" is not valid.`);
+      if (Object.keys(m.baffles).length) err('Baffles cannot be combined with layers.');
+      if (m.sideType === 'cyclic' && m.blocks.some(b => present(b, 0) !== present(b, m.layers.length - 1))) err('Cyclic ends need the same blocks solid in the first and last layers.');
+    } else for (const b of m.blocks) {
+      const z = extrusion(m, b), key = [z.z0, z.h, z.nz].join(' ');
+      if (!(z.h > 0 && isFinite(z.z0))) err(`Block B${no.get(b.id)} needs a thickness above 0.`, { block: b.id });
+      if (!(Number.isInteger(z.nz) && z.nz >= 1)) err(`Block B${no.get(b.id)} needs a whole number of cells in z.`, { block: b.id });
+      for (const v of b.v) { if (at.has(v) && at.get(v) !== key) clash = b; else at.set(v, key); }
+    }
+    if (clash) err(`Block B${no.get(clash.id)} is joined to a block with another thickness, start z or cells in z. Set them again on either block, or move the shapes apart.`, { block: clash.id });
+    if (m.sideType === 'empty' && m.nz !== 1 && !layered(m)) err('A 2D case with empty front and back needs nz = 1.');
   }
   if (ch.twisted) err('The blocks form a twisted loop, so edge directions cannot be matched.');
 
@@ -539,7 +624,11 @@ function validate(m) {
   const faces = {};
   for (const [k, name] of Object.entries(m.boundary)) {
     const [a, b] = ends(k);
-    if (!(onAxis(a) && onAxis(b))) faces[name] = (faces[name] || 0) + m.edges[k].n * (axi ? 1 : m.nz);
+    if (!layered(m) && !(onAxis(a) && onAxis(b))) faces[name] = (faces[name] || 0) + m.edges[k].n * (axi || !use.get(k) ? 1 : extrusion(m, use.get(k)[0].block).nz);
+  }
+  if (layered(m) && !ch.twisted) for (const f of layerFaces(m)) {
+    const [c0, c1, , c3] = f.block.v, count = (p, q) => m.edges[ekey(p, q)].n;
+    faces[f.patch] = (faces[f.patch] || 0) + (f.side ? count(f.a, f.b) * m.layers[f.k].nz : count(c0, c1) * count(c0, c3));
   }
   for (const p of m.patches) {
     const ref = { patch: p.name };
@@ -604,25 +693,24 @@ function exportDict(m) {
   const onAxis = id => axi && Math.abs(P.get(id).y) < EPS;
   const to3 = (p, front) => axi
     ? [p.x, Math.abs(p.y) < EPS ? 0 : p.y * Math.cos(h), Math.abs(p.y) < EPS ? 0 : (front ? 1 : -1) * p.y * Math.sin(h)]
-    : [p.x, p.y, front ? m.thickness : 0];
+    : [p.x, p.y, front ? height.get(p.id)[1] : height.get(p.id)[0]];
+  if (layered(m)) return exportLayered(m);
   const verts = [], back = new Map(), front = new Map();
+  const height = new Map();
+  for (const b of m.blocks) { const z = extrusion(m, b); for (const v of b.v) height.set(v, [z.z0, z.z0 + z.h]); }
   for (const p of m.points) { back.set(p.id, verts.length); verts.push(to3(p, false)); }
   for (const p of m.points) {
     if (onAxis(p.id)) front.set(p.id, back.get(p.id));
     else { front.set(p.id, verts.length); verts.push(to3(p, true)); }
   }
 
-  const out = [];
-  out.push('FoamFile', '{', '    version     2.0;', '    format      ascii;', '    class       dictionary;',
-    '    object      blockMeshDict;', '}', '',
-    '// Generated by BlockMesh Studio. Edit the project (.json) file, not this one.', '',
-    `convertToMeters ${num(m.scale)};`, '', 'vertices', '(');
+  const out = dictHead(m);
   verts.forEach((v, i) => out.push(`    ${vec(v).padEnd(36)} // ${i}`));
   out.push(');', '', 'blocks', '(');
   m.blocks.forEach((b, i) => {
     const ids = [...b.v.map(x => back.get(x)), ...b.v.map(x => front.get(x))];
     const [a, c1, c, d] = b.v;
-    const nx = m.edges[ekey(a, c1)].n, ny = m.edges[ekey(a, d)].n, nz = axi ? 1 : m.nz;
+    const nx = m.edges[ekey(a, c1)].n, ny = m.edges[ekey(a, d)].n, nz = extrusion(m, b).nz;
     const along = (p, q) => { const g = m.edges[ekey(p, q)].g; return p < q ? g : flipGrading(g); };
     out.push(`    // block ${i}`,
       `    hex (${ids.join(' ')})${b.zone ? ' ' + b.zone : ''} (${nx} ${ny} ${nz}) simpleGrading (${gradingText(along(a, c1))} ${gradingText(along(a, d))} 1)`);
@@ -632,7 +720,7 @@ function exportDict(m) {
     if (!e.curve) continue;
     const [lo, hi] = ends(k);
     for (const f of [false, true]) {
-      const map = f ? front : back, pts = e.curve.pts.map(p => vec(to3(p, f)));
+      const map = f ? front : back, pts = e.curve.pts.map(p => vec(to3({ x: p.x, y: p.y, id: lo }, f)));
       const head = `    ${e.curve.type} ${map.get(lo)} ${map.get(hi)} `;
       out.push(head + (e.curve.type === 'arc' ? pts[0] : `(${pts.join(' ')})`));
     }
@@ -656,7 +744,16 @@ function exportDict(m) {
       if (s.side !== 'back') s.faces.push([a, b, c, d].map(x => front.get(x)));
     }
   }
-  for (const p of [...patches, free, ...sides]) {
+  return dictTail(m, out, [...patches, free, ...sides]);
+}
+function dictHead(m) {
+  return ['FoamFile', '{', '    version     2.0;', '    format      ascii;', '    class       dictionary;',
+    '    object      blockMeshDict;', '}', '',
+    '// Generated by BlockMesh Studio. Edit the project (.json) file, not this one.', '',
+    `convertToMeters ${num(m.scale)};`, '', 'vertices', '('];
+}
+function dictTail(m, out, patches) {
+  for (const p of patches) {
     if (!p.faces.length) continue;
     out.push(`    ${p.name}`, '    {', `        type ${p.type};`);
     if (p.type === 'cyclic') out.push(`        neighbourPatch ${p.neighbour};`);
@@ -665,9 +762,56 @@ function exportDict(m) {
   out.push(');', '', 'mergePatchPairs', '(', ...m.merge.map(p => `    (${p[0]} ${p[1]})`), ');', '');
   return out.join('\n');
 }
+function exportLayered(m) {
+  const P = pmap(m), z = levels(m), L = m.layers.length, use = edgeUse(m);
+  const verts = [], id = z.map(() => new Map());
+  // only the points that a block with cells touches, level by level
+  z.forEach((h, level) => {
+    const used = new Set(m.blocks.filter(b => (level > 0 && present(b, level - 1)) || (level < L && present(b, level))).flatMap(b => b.v));
+    for (const p of m.points) if (used.has(p.id)) { id[level].set(p.id, verts.length); verts.push([p.x, p.y, h]); }
+  });
+  const out = dictHead(m);
+  verts.forEach((v, i) => out.push(`    ${vec(v).padEnd(36)} // ${i}`));
+  out.push(');', '', 'blocks', '(');
+  m.layers.forEach((layer, k) => m.blocks.forEach((b, i) => {
+    if (!present(b, k)) return;
+    const [a, c1, , d] = b.v;
+    const along = (p, q) => { const g = m.edges[ekey(p, q)].g; return p < q ? g : flipGrading(g); };
+    out.push(`    // block ${i}, layer ${k + 1}`,
+      `    hex (${[...b.v.map(v => id[k].get(v)), ...b.v.map(v => id[k + 1].get(v))].join(' ')})${b.zone ? ' ' + b.zone : ''} (${m.edges[ekey(a, c1)].n} ${m.edges[ekey(a, d)].n} ${layer.nz}) simpleGrading (${gradingText(along(a, c1))} ${gradingText(along(a, d))} ${num(layer.r)})`);
+  }));
+  out.push(');', '', 'edges', '(');
+  for (const [k, e] of Object.entries(m.edges)) {
+    if (!e.curve) continue;
+    const [lo, hi] = ends(k), list = use.get(k);
+    z.forEach((h, level) => {
+      if (!list.some(u => (level > 0 && present(u.block, level - 1)) || (level < L && present(u.block, level)))) return;
+      const pts = e.curve.pts.map(p => vec([p.x, p.y, h]));
+      out.push(`    ${e.curve.type} ${id[level].get(lo)} ${id[level].get(hi)} ` + (e.curve.type === 'arc' ? pts[0] : `(${pts.join(' ')})`));
+    });
+  }
+  out.push(');', '', 'boundary', '(');
+  const patches = layerPatches(m).map(p => ({ ...p, faces: [] }));
+  for (const f of layerFaces(m)) {
+    const [a, b, c, d] = f.block.v;
+    const ids = f.side ? [id[f.k].get(f.a), id[f.k].get(f.b), id[f.k + 1].get(f.b), id[f.k + 1].get(f.a)]
+      : (f.up ? [a, b, c, d] : [a, d, c, b]).map(v => id[f.level].get(v));
+    patches.find(p => p.name === f.patch).faces.push(ids);
+  }
+  return dictTail(m, out, patches);
+}
+/* Patches of a layered mesh that have faces, in writing order. */
+function layerPatches(m) {
+  const has = new Set(layerFaces(m).map(f => f.patch));
+  const all = m.patches.map(p => ({ name: p.name, type: p.type, neighbour: p.neighbour }));
+  if (!all.some(p => p.name === m.obstacle)) all.push({ name: m.obstacle, type: 'wall' });
+  all.push({ name: 'unassigned', type: 'patch' }, ...sidePatches(m).map(s => ({ name: s.name, type: s.type, neighbour: s.neighbour })));
+  return all.filter(p => has.has(p.name));
+}
 
 /* Patches that exist in the finished mesh, with their types. */
 function patchList(m) {
+  if (layered(m)) return layerPatches(m);
   const use = edgeUse(m), P = pmap(m), out = [], has = new Set();
   let free = false;
   for (const [k, l] of use) {
@@ -691,6 +835,7 @@ function load(text) {
       || !Array.isArray(m.blocks) || m.blocks.some(b => !Array.isArray(b.v) || b.v.length !== 4 || b.v.some(i => !P.has(i)))
       || !Array.isArray(m.patches) || !Array.isArray(m.merge) || typeof m.edges !== 'object' || typeof m.boundary !== 'object')
     throw new Error('The project file is damaged.');
+  if (!Array.isArray(m.layers) || m.layers.some(l => !l || !Number.isFinite(l.h))) throw new Error('The project file is damaged.');
   if (typeof m.zones !== 'object' || typeof m.baffles !== 'object' || typeof m.fields !== 'object') throw new Error('The project file is damaged.');
   sync(m);
   return m;
@@ -812,7 +957,7 @@ function blockGrid(m, bl, cap) {
   return rows;
 }
 
-const api = { addCircle, addRing, bounds, hasCurves, transformObjects, scaleObjects, rotateObjects, mirrorObjects, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
+const api = { layered, present, levels, setSolid, addLayer, removeLayer, layerFaces, extrusion, setExtrusion, addCircle, addRing, bounds, hasCurves, transformObjects, scaleObjects, rotateObjects, mirrorObjects, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
   setDiscretisation, edgeData, edgeUse, addPoint, addBlock, removeBlock, mergePoints, orient, circle,
   samples, inside, segDist, sidePatches, renamePatch, validate, exportDict, load, divisions, flipGrading, clone };
 if (typeof module !== 'undefined') module.exports = api; else root.BM = api;

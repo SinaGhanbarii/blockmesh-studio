@@ -16,3 +16,6 @@ The cause has not been found, so do not rely on this set-up for wall friction wi
 
 Each case used one mesh, apart from the SST check. No grid convergence index was computed.
 Not verified: conjugate heat transfer, separated flow (backward-facing step), Foundation OpenFOAM releases.
+
+## Box in a round pipe (layers with solid blocks), OpenFOAM v1912
+Pipe radius 0.05 m, length 0.3 m, 0.03 m cube starting at z = 0.1 m. `checkMesh`: Mesh OK, one region, volume and cube face count as expected (mesh tests). Laminar `simpleFoam` run (U = 0.01 m/s, nu = 1e-5 m2/s, cell 0.004 m) converged in 96 iterations with equal inflow and outflow (7.804e-5 m3/s). This shows the mesh is usable; the drag and wake have not been compared with reference data.

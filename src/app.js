@@ -145,7 +145,8 @@ function draw() {
     const c = toScreen(BM.centre(m, b, BM.pmap(m))), corners = b.v.map(id => toScreen(BM.pmap(m).get(id)));
     const span = Math.max(Math.abs(corners[2].x - corners[0].x), Math.abs(corners[2].y - corners[0].y), Math.abs(corners[3].x - corners[1].x), Math.abs(corners[3].y - corners[1].y));
     if (span < 44) return;
-    g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.fillText('B' + i + (b.zone ? ' · ' + b.zone : ''), c.x, c.y + 4); g.textAlign = 'left';
+    g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; const solid = BM.layered(m) ? (b.off || []).map(k => k + 1) : [];
+    g.fillText('B' + i + (b.zone ? ' · ' + b.zone : '') + (solid.length ? ' · solid ' + solid.join(',') : ''), c.x, c.y + 4); g.textAlign = 'left';
   });
   if (sel && sel.type === 'objects') for (const k of BM.outlineKeys(m, sel.ids)) {
     const [a, b] = BM.ends(k); g.beginPath(); path(BM.samples(m, a, b, 64), true); g.strokeStyle = C.sel; g.lineWidth = 3; g.stroke();
@@ -293,6 +294,41 @@ function deleteSelection() {
   if (sel && sel.type === 'block') commit(() => { BM.removeBlock(m, sel.id); });
   else if (sel && sel.type === 'objects') commit(() => { BM.removeBlocks(m, sel.ids); });
 }
+/* Which layers the selected blocks are solid in. */
+function solidControls(ids) {
+  if (!BM.layered(m)) return null;
+  const z = BM.levels(m), list = m.blocks.filter(b => ids.includes(b.id));
+  return el('div', {}, el('h3', {}, 'Solid (no cells) in'), ...m.layers.map((l, k) => {
+    const box = el('input', { type: 'checkbox', checked: list.every(b => !BM.present(b, k)), onchange: e => commit(() => BM.setSolid(m, ids, k, e.target.checked)) });
+    return el('label', { className: 'note', style: 'display:block' }, box, ` layer ${k + 1}  (z = ${+z[k].toPrecision(6)} to ${+z[k + 1].toPrecision(6)})`);
+  }));
+}
+/* Layers along z, listed in the Case tab. */
+function layerControls() {
+  if (!BM.layered(m)) return el('div', {}, el('h3', {}, 'Layers along z'),
+    el('p', { className: 'note' }, 'For a body inside a pipe or duct: split the length into layers, then mark blocks as solid in some of them.'),
+    el('div', { className: 'actions' }, el('button', { id: 'bLayers', onclick: () => commit(() => { BM.addLayer(m); BM.addLayer(m); BM.addLayer(m); }) }, 'Split into 3 layers')));
+  const field = (k, key, label, value) => numberInput(value, v => { m.layers[k][key] = key === 'nz' ? Math.max(1, Math.round(v)) : v; }, { title: label, 'aria-label': `Layer ${k + 1} ${label}` });
+  return el('div', {}, el('h3', {}, 'Layers along z'),
+    el('div', { className: 'layer note' }, el('span', {}, '#'), el('span', {}, 'length'), el('span', {}, 'cells'), el('span', {}, 'expansion'), el('span', {})),
+    ...m.layers.map((l, k) => el('div', { className: 'layer' }, el('span', {}, String(k + 1)), field(k, 'h', 'length', l.h), field(k, 'nz', 'cells', l.nz), field(k, 'r', 'expansion', l.r),
+      el('button', { title: 'Delete layer', onclick: () => commit(() => BM.removeLayer(m, k)) }, '×'))),
+    el('div', { className: 'actions' }, el('button', { onclick: () => commit(() => BM.addLayer(m)) }, 'Add layer')),
+    row('Solid surfaces patch', el('input', { value: m.obstacle, onchange: e => commit(() => { m.obstacle = e.target.value.trim(); }) })),
+    el('p', { className: 'note' }, 'Select a block to make it solid in a layer (Shape tab). Expansion is the last cell divided by the first, along z.'));
+}
+/* Thickness of this shape alone (and of anything joined to it). */
+function extrusionControls(ids) {
+  const first = m.blocks.find(b => b.id === ids[0]), z = BM.extrusion(m, first);
+  const own = m.blocks.some(b => ids.includes(b.id) && (b.z0 !== undefined || b.h !== undefined || b.nz !== undefined));
+  const set = values => BM.setExtrusion(m, ids, values);
+  return el('div', {}, el('h3', {}, 'Extrusion of this shape'),
+    row(m.sideType === 'inout' ? 'Shape length' : 'Shape thickness', numberInput(z.h, v => set({ h: v }))),
+    row('Start z', numberInput(z.z0, v => set({ z0: v }))),
+    m.sideType === 'empty' ? el('p', { className: 'note' }, 'Cells in z: 1, because front and back are empty (2D). Change Front/back in the Case tab for more.')
+      : row('Cells in z', numberInput(z.nz, v => set({ nz: Math.max(1, Math.round(v)) }), { min: 1, step: 1 })),
+    own ? el('div', { className: 'actions' }, el('button', { onclick: () => commit(() => set({ z0: null, h: null, nz: null })) }, 'Use the case values')) : null);
+}
 /* Exact position and size, rotation and mirroring. */
 function sizeControls() {
   const ids = selectedBlocks(), b = BM.bounds(m, ids), w = b.x1 - b.x0, h = b.y1 - b.y0, locked = BM.hasCurves(m, ids);
@@ -308,7 +344,8 @@ function sizeControls() {
     el('div', { className: 'actions' },
       el('button', { onclick: () => commit(() => BM.rotateObjects(m, ids, 90)) }, 'Rotate 90°'),
       el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, true)) }, 'Mirror ↔'),
-      el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, false)) }, 'Mirror ↕')));
+      el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, false)) }, 'Mirror ↕')),
+    m.mode === 'axi' || BM.layered(m) ? null : extrusionControls(ids));
 }
 
 /* ---------- resize handles and right-click menu ---------- */
@@ -562,6 +599,7 @@ function selectionCard() {
         const z = v === '\u0000new' ? newZone() : v;
         if (z) b.zone = z; else delete b.zone;
       }))),
+      solidControls([b.id]),
       el('button', { onclick: () => commit(() => { BM.removeBlock(m, b.id); }) }, 'Delete block'),
       objectButtons());
   }
@@ -739,10 +777,14 @@ function caseCard() {
     row('Scale', numberInput(m.scale, v => { m.scale = v; }, { title: 'convertToMeters' }))];
   if (m.mode === 'axi') kids.push(row('Wedge angle', numberInput(m.wedgeAngle, v => { m.wedgeAngle = v; })),
     el('p', { className: 'note' }, 'x is the axis and y is the radius. Vertices at y = 0 are collapsed.'));
-  else kids.push(row(m.sideType === 'inout' ? 'Length' : 'Thickness', numberInput(m.thickness, v => { m.thickness = v; })),
+  else if (!BM.layered(m)) kids.push(m.blocks.some(b => b.h !== undefined) ? el('p', { className: 'note' }, 'Some shapes have their own thickness (Shape tab). The value here is for the others.') : null,
+    row(m.sideType === 'inout' ? 'Length' : 'Thickness', numberInput(m.thickness, v => { m.thickness = v; })),
     row('Front/back', select(BM.SIDE_TYPES.map(t => [t, t === 'inout' ? 'inlet and outlet (pipe)' : t]), m.sideType, v => commit(() => { m.sideType = v; if (v === 'empty') m.nz = 1; }))),
     m.sideType === 'inout' && el('div', { className: 'pair' }, ...[0, 1].map(i => el('input', { value: m.sideNames[i], 'aria-label': i ? 'Front patch name' : 'Back patch name', onchange: e => commit(() => { m.sideNames[i] = e.target.value.trim(); }) }))),
-    m.sideType !== 'empty' && row('nz', numberInput(m.nz, v => { m.nz = Math.max(1, Math.round(v)); }, { min: 1, step: 1 })));
+    m.sideType !== 'empty' && row('nz', numberInput(m.nz, v => { m.nz = Math.max(1, Math.round(v)); }, { min: 1, step: 1 })), layerControls());
+  else kids.push(row('Ends', select(BM.SIDE_TYPES.filter(t => t !== 'empty').map(t => [t, t === 'inout' ? 'inlet and outlet (pipe)' : t]), m.sideType, v => commit(() => { m.sideType = v; }))),
+    m.sideType === 'inout' && el('div', { className: 'pair' }, ...[0, 1].map(i => el('input', { value: m.sideNames[i], 'aria-label': i ? 'Outlet patch name' : 'Inlet patch name', onchange: e => commit(() => { m.sideNames[i] = e.target.value.trim(); }) }))),
+    layerControls());
   return card('Case', ...kids);
 }
 

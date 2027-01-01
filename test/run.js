@@ -33,6 +33,19 @@ for (const c of cases) {
     assert(/End/.test(bm), 'blockMesh did not finish');
     const cells = +/cells:\s+(\d+)/.exec(cm)[1];
     if (c.cells) assert.strictEqual(cells, c.cells, 'cell count');
+    if (c.zRange) {
+      const box = /Overall domain bounding box \(\S+ \S+ (\S+)\) \(\S+ \S+ (\S+)\)/.exec(cm);
+      assert(box && Math.abs(+box[1] - c.zRange[0]) < 1e-9 && Math.abs(+box[2] - c.zRange[1]) < 1e-9, 'z range ' + (box && box.slice(1)));
+      const vol = +/Total volume = (\S+?)\.?\s/.exec(cm)[1];
+      const want = c.volume || Math.PI * (1 - 0.36) * 2 + 0.25 * 0.5;
+      assert(Math.abs(vol / want - 1) < 0.01, 'volume ' + vol + ' expected ' + want);
+      if (c.regions) assert.strictEqual(+/Number of regions: (\d+)/.exec(cm)[1], c.regions, 'regions');
+      if (c.bodyArea) {
+        const faces = +new RegExp('\\n\\s*body\\s+(\\d+)\\s+\\d+').exec(cm)[1];
+        assert.strictEqual(faces, Math.round(c.bodyArea / 0.003 ** 2), 'faces on the body');
+      }
+      console.log('      regions:', /Number of regions: (\d+)/.exec(cm)[1]);
+    }
     assert(/Mesh OK\./.test(cm), 'checkMesh:\n' + cm.split('\n').filter(l => /\*|Fail|Error/i.test(l)).join('\n'));
     assert(!/unassigned/.test(dict) || c.allowFree, 'unexpected unassigned faces');
     // every predicted node on every straight edge must exist in blockMesh's points (checks grading direction)

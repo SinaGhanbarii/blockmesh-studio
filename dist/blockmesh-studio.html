@@ -78,6 +78,7 @@ aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;mi
       <canvas id="cv3" aria-label="3D view. Drag to rotate, scroll to zoom."></canvas>
       <div id="opts3">
         <label><input type="checkbox" id="o3mesh" checked> Mesh lines</label>
+        <label><input type="checkbox" id="o3walls" checked> Side walls (untick to see inside)</label>
         <label id="o3rev"><input type="checkbox" id="o3revolve"> Revolve 270°</label>
         <label id="o3thick">Depth ×<input type="range" id="o3depth" min="0" max="2" step="0.05" value="0"></label>
         <button id="o3reset">Reset view</button>
@@ -89,6 +90,8 @@ aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;mi
 </main>
 <style>
 .actions>div{flex-basis:100%}
+.layer{display:grid;grid-template-columns:14px 1fr 1fr 1fr 26px;gap:4px;align-items:center;margin:3px 0}.layer input{min-width:0;width:100%}.layer button{padding:2px}
+.card h3{margin:10px 0 2px;font-size:12px;color:var(--dim)}
 #patchkey{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:3px;align-items:flex-end}
 #patchkey button{padding:2px 8px;font-size:12px}#patchkey i{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:2px}
 .three #patchkey{display:none}
@@ -124,8 +127,8 @@ dialog pre{max-height:62vh;overflow:auto;border:1px solid var(--line);border-rad
 <table><tr><td>V R Q C H T E</td><td>Select, Rectangle, 4 points, Circle, Ring, Triangle, Extrude</td></tr><tr><td>Drag a shape</td><td>Move it (joined or grouped shapes move together)</td></tr><tr><td>Shift-click, Shift-drag</td><td>Select several shapes</td></tr><tr><td>Drag a corner dot</td><td>Reshape, or drop onto another corner to join</td></tr><tr><td>Drag a square handle</td><td>Resize (Shift keeps proportions)</td></tr><tr><td>Right-click</td><td>Menu: copy, group, rotate, mirror, patches</td></tr><tr><td>Drag empty space</td><td>Pan. Scroll to zoom, F to fit</td></tr><tr><td>Ctrl+C / V / X / D</td><td>Copy, paste, cut, duplicate</td></tr><tr><td>Ctrl+G / Ctrl+Shift+G</td><td>Group, ungroup</td></tr><tr><td>Ctrl+A, Delete, Esc</td><td>Select all, delete, cancel</td></tr><tr><td>Ctrl+Z / Ctrl+Y</td><td>Undo, redo</td></tr><tr><td>Shift while drawing</td><td>Keep the drawing tool for the next shape</td></tr></table></dialog>
 <dialog id="about"><div class="pair" style="justify-content:space-between"><b>BlockMesh Studio <span id="version"></span></b><button id="bAboutClose">Close</button></div>
 <p>A browser editor for 2D and axisymmetric multi-block meshes that writes an OpenFOAM blockMeshDict.</p>
-<p>© 2027 MohammadSina Ghanbari. MIT licence.</p>
-<p><b>Citing:</b> Ghanbari, M. (2027). <i>BlockMesh Studio</i> (version <span class="ver"></span>) [computer software].</p>
+<p>© 2027 Sina GhanbariPakdehi. MIT licence.</p>
+<p><b>Citing:</b> GhanbariPakdehi, S. (2027). <i>BlockMesh Studio</i> (version <span class="ver"></span>) [computer software].</p>
 <p class="note">This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM® and OpenCFD® trade marks.</p></dialog>
 <dialog id="tdlg"><div id="tabs"></div><div id="tbody"></div></dialog>
 <script>/* BlockMesh Studio core: topology, consistency, validation and blockMeshDict export.
@@ -142,7 +145,7 @@ const EPS = 1e-9;
 function newModel() {
   return { format: 'blockmesh-studio', version: 1, mode: 'planar', scale: 1, thickness: 0.1,
     nz: 1, sideType: 'empty', wedgeAngle: 5, points: [], blocks: [], edges: {}, patches: [],
-    boundary: {}, merge: [], zones: {}, baffles: {}, multiRegion: false, sideNames: ['inlet', 'outlet'],
+    boundary: {}, merge: [], layers: [], obstacle: 'obstacle', zones: {}, baffles: {}, multiRegion: false, sideNames: ['inlet', 'outlet'],
     fields: {}, nextId: 1, stamp: 1 };
 }
 
@@ -269,6 +272,7 @@ function addBlock(m, ids) {
   if (m.blocks.some(b => b.v.slice().sort().join() === set)) return null;
   const b = { id: m.nextId++, v: orient(m, ids) };
   m.blocks.push(b);
+  inherit(m, b);
   sync(m);
   return b;
 }
@@ -301,11 +305,76 @@ function mergePoints(m, from, to) {
   return true;
 }
 
+/* ---------- extrusion ---------- */
+/* Each block may carry its own start z, thickness and cells in z; otherwise the case values apply.
+   Blocks that share a corner must agree, because they share the extruded points too. */
+function extrusion(m, b) {
+  if (layered(m)) return { z0: 0, h: levels(m)[m.layers.length], nz: m.layers.reduce((s, l, k) => s + (present(b, k) ? l.nz : 0), 0) };
+  return { z0: b.z0 === undefined ? 0 : b.z0, h: b.h === undefined ? m.thickness : b.h,
+    nz: m.mode === 'axi' || m.sideType === 'empty' ? 1 : (b.nz === undefined ? m.nz : b.nz) };
+}
+/* Layers along z: the drawing is repeated in each, and any block can be solid (no cells) in any layer. */
+const layered = m => m.mode !== 'axi' && m.layers.length > 0;
+const present = (b, k) => !(b.off || []).includes(k);
+const levels = m => m.layers.reduce((z, l) => z.concat(z[z.length - 1] + l.h), [0]);
+function setSolid(m, ids, k, solid) {
+  for (const b of m.blocks) if (ids.includes(b.id)) {
+    const off = (b.off || []).filter(i => i !== k).concat(solid ? [k] : []).sort((a, c) => a - c);
+    if (off.length) b.off = off; else delete b.off;
+  }
+}
+/* Split layer k in two (or start layering), and remove a layer, keeping the solid marks in step. */
+function addLayer(m) {
+  if (!m.layers.length) {
+    m.layers = [{ h: m.thickness, nz: Math.max(1, m.sideType === 'empty' ? 10 : m.nz), r: 1 }];
+    if (m.sideType === 'empty') m.sideType = 'inout';
+  } else m.layers.push({ ...m.layers[m.layers.length - 1] });
+}
+function removeLayer(m, k) {
+  m.layers.splice(k, 1);
+  for (const b of m.blocks) if (b.off) {
+    b.off = b.off.filter(i => i !== k).map(i => i > k ? i - 1 : i);
+    if (!b.off.length) delete b.off;
+  }
+}
+/* Every boundary face of a layered mesh. */
+function layerFaces(m) {
+  const out = [], L = m.layers.length;
+  for (const [key, list] of edgeUse(m)) for (let k = 0; k < L; k++) {
+    const on = list.filter(u => present(u.block, k));
+    if (on.length !== 1) continue;
+    const { block, a, b } = on[0];
+    out.push({ side: true, edge: key, block, a, b, k, patch: list.length === 1 ? m.boundary[key] || 'unassigned' : m.obstacle });
+  }
+  const ends = sidePatches(m);
+  for (const block of m.blocks) for (let level = 0; level <= L; level++) {
+    const below = level > 0 && present(block, level - 1), above = level < L && present(block, level);
+    if (below === above) continue;
+    const end = level === 0 ? 'back' : level === L ? 'front' : null;
+    out.push({ block, level, up: below, patch: end ? ends.find(s => s.side === end || s.side === 'both').name : m.obstacle });
+  }
+  return out;
+}
+/* Set values on these blocks and everything joined to them through corners. A null value goes back to the case value. */
+function setExtrusion(m, ids, values) {
+  const blocks = new Set(m.blocks.filter(b => ids.includes(b.id))), points = new Set([...blocks].flatMap(b => b.v));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const b of m.blocks) if (!blocks.has(b) && b.v.some(v => points.has(v))) { blocks.add(b); b.v.forEach(v => points.add(v)); grew = true; }
+  }
+  for (const b of blocks) for (const [k, v] of Object.entries(values)) { if (v === null) delete b[k]; else b[k] = v; }
+}
+/* A block added onto existing ones takes their extrusion. */
+function inherit(m, block) {
+  const o = m.blocks.find(q => q !== block && q.v.some(v => block.v.includes(v)));
+  if (o) for (const k of ['z0', 'h', 'nz']) if (o[k] !== undefined) block[k] = o[k];
+}
+
 /* ---------- shapes made of several blocks ---------- */
 /* Append blocks together: addBlock would prune points that only a later block uses.
    Returns the outline edges of the new shape. */
 function addShape(m, quads) {
-  for (const ids of quads) m.blocks.push({ id: m.nextId++, v: orient(m, ids) });
+  for (const ids of quads) { const block = { id: m.nextId++, v: orient(m, ids) }; m.blocks.push(block); inherit(m, block); }
 }
 function outlineOf(quads) {
   const n = {};
@@ -593,7 +662,26 @@ function validate(m) {
   } else {
     if (!(m.thickness > 0)) err('Extrusion thickness must be positive.');
     if (!(Number.isInteger(m.nz) && m.nz >= 1)) err('nz must be a whole number, 1 or more.');
-    if (m.sideType === 'empty' && m.nz !== 1) err('A 2D case with empty front and back needs nz = 1.');
+    const at = new Map();
+    let clash = null;
+    if (layered(m)) {
+      if (m.sideType === 'empty') err('Layers make a 3D mesh, so front and back cannot be empty. Choose inlet and outlet, wall or patch in the Case tab.');
+      m.layers.forEach((l, k) => {
+        if (!(l.h > 0) || !(Number.isInteger(l.nz) && l.nz >= 1) || !(l.r > 0)) err(`Layer ${k + 1} needs a length and expansion above 0 and a whole number of cells.`);
+        if (m.blocks.length && !m.blocks.some(b => present(b, k))) err(`Every block is solid in layer ${k + 1}, so the layer has no cells.`);
+      });
+      for (const b of m.blocks) if (!m.layers.some((l, k) => present(b, k))) warn(`Block B${no.get(b.id)} is solid in every layer.`, { block: b.id });
+      if (!NAME.test(m.obstacle) || sidePatches(m).some(s => s.name === m.obstacle)) err(`The solid-surface patch name "${m.obstacle}" is not valid.`);
+      if (Object.keys(m.baffles).length) err('Baffles cannot be combined with layers.');
+      if (m.sideType === 'cyclic' && m.blocks.some(b => present(b, 0) !== present(b, m.layers.length - 1))) err('Cyclic ends need the same blocks solid in the first and last layers.');
+    } else for (const b of m.blocks) {
+      const z = extrusion(m, b), key = [z.z0, z.h, z.nz].join(' ');
+      if (!(z.h > 0 && isFinite(z.z0))) err(`Block B${no.get(b.id)} needs a thickness above 0.`, { block: b.id });
+      if (!(Number.isInteger(z.nz) && z.nz >= 1)) err(`Block B${no.get(b.id)} needs a whole number of cells in z.`, { block: b.id });
+      for (const v of b.v) { if (at.has(v) && at.get(v) !== key) clash = b; else at.set(v, key); }
+    }
+    if (clash) err(`Block B${no.get(clash.id)} is joined to a block with another thickness, start z or cells in z. Set them again on either block, or move the shapes apart.`, { block: clash.id });
+    if (m.sideType === 'empty' && m.nz !== 1 && !layered(m)) err('A 2D case with empty front and back needs nz = 1.');
   }
   if (ch.twisted) err('The blocks form a twisted loop, so edge directions cannot be matched.');
 
@@ -669,7 +757,11 @@ function validate(m) {
   const faces = {};
   for (const [k, name] of Object.entries(m.boundary)) {
     const [a, b] = ends(k);
-    if (!(onAxis(a) && onAxis(b))) faces[name] = (faces[name] || 0) + m.edges[k].n * (axi ? 1 : m.nz);
+    if (!layered(m) && !(onAxis(a) && onAxis(b))) faces[name] = (faces[name] || 0) + m.edges[k].n * (axi || !use.get(k) ? 1 : extrusion(m, use.get(k)[0].block).nz);
+  }
+  if (layered(m) && !ch.twisted) for (const f of layerFaces(m)) {
+    const [c0, c1, , c3] = f.block.v, count = (p, q) => m.edges[ekey(p, q)].n;
+    faces[f.patch] = (faces[f.patch] || 0) + (f.side ? count(f.a, f.b) * m.layers[f.k].nz : count(c0, c1) * count(c0, c3));
   }
   for (const p of m.patches) {
     const ref = { patch: p.name };
@@ -734,25 +826,24 @@ function exportDict(m) {
   const onAxis = id => axi && Math.abs(P.get(id).y) < EPS;
   const to3 = (p, front) => axi
     ? [p.x, Math.abs(p.y) < EPS ? 0 : p.y * Math.cos(h), Math.abs(p.y) < EPS ? 0 : (front ? 1 : -1) * p.y * Math.sin(h)]
-    : [p.x, p.y, front ? m.thickness : 0];
+    : [p.x, p.y, front ? height.get(p.id)[1] : height.get(p.id)[0]];
+  if (layered(m)) return exportLayered(m);
   const verts = [], back = new Map(), front = new Map();
+  const height = new Map();
+  for (const b of m.blocks) { const z = extrusion(m, b); for (const v of b.v) height.set(v, [z.z0, z.z0 + z.h]); }
   for (const p of m.points) { back.set(p.id, verts.length); verts.push(to3(p, false)); }
   for (const p of m.points) {
     if (onAxis(p.id)) front.set(p.id, back.get(p.id));
     else { front.set(p.id, verts.length); verts.push(to3(p, true)); }
   }
 
-  const out = [];
-  out.push('FoamFile', '{', '    version     2.0;', '    format      ascii;', '    class       dictionary;',
-    '    object      blockMeshDict;', '}', '',
-    '// Generated by BlockMesh Studio. Edit the project (.json) file, not this one.', '',
-    `convertToMeters ${num(m.scale)};`, '', 'vertices', '(');
+  const out = dictHead(m);
   verts.forEach((v, i) => out.push(`    ${vec(v).padEnd(36)} // ${i}`));
   out.push(');', '', 'blocks', '(');
   m.blocks.forEach((b, i) => {
     const ids = [...b.v.map(x => back.get(x)), ...b.v.map(x => front.get(x))];
     const [a, c1, c, d] = b.v;
-    const nx = m.edges[ekey(a, c1)].n, ny = m.edges[ekey(a, d)].n, nz = axi ? 1 : m.nz;
+    const nx = m.edges[ekey(a, c1)].n, ny = m.edges[ekey(a, d)].n, nz = extrusion(m, b).nz;
     const along = (p, q) => { const g = m.edges[ekey(p, q)].g; return p < q ? g : flipGrading(g); };
     out.push(`    // block ${i}`,
       `    hex (${ids.join(' ')})${b.zone ? ' ' + b.zone : ''} (${nx} ${ny} ${nz}) simpleGrading (${gradingText(along(a, c1))} ${gradingText(along(a, d))} 1)`);
@@ -762,7 +853,7 @@ function exportDict(m) {
     if (!e.curve) continue;
     const [lo, hi] = ends(k);
     for (const f of [false, true]) {
-      const map = f ? front : back, pts = e.curve.pts.map(p => vec(to3(p, f)));
+      const map = f ? front : back, pts = e.curve.pts.map(p => vec(to3({ x: p.x, y: p.y, id: lo }, f)));
       const head = `    ${e.curve.type} ${map.get(lo)} ${map.get(hi)} `;
       out.push(head + (e.curve.type === 'arc' ? pts[0] : `(${pts.join(' ')})`));
     }
@@ -786,7 +877,16 @@ function exportDict(m) {
       if (s.side !== 'back') s.faces.push([a, b, c, d].map(x => front.get(x)));
     }
   }
-  for (const p of [...patches, free, ...sides]) {
+  return dictTail(m, out, [...patches, free, ...sides]);
+}
+function dictHead(m) {
+  return ['FoamFile', '{', '    version     2.0;', '    format      ascii;', '    class       dictionary;',
+    '    object      blockMeshDict;', '}', '',
+    '// Generated by BlockMesh Studio. Edit the project (.json) file, not this one.', '',
+    `convertToMeters ${num(m.scale)};`, '', 'vertices', '('];
+}
+function dictTail(m, out, patches) {
+  for (const p of patches) {
     if (!p.faces.length) continue;
     out.push(`    ${p.name}`, '    {', `        type ${p.type};`);
     if (p.type === 'cyclic') out.push(`        neighbourPatch ${p.neighbour};`);
@@ -795,9 +895,56 @@ function exportDict(m) {
   out.push(');', '', 'mergePatchPairs', '(', ...m.merge.map(p => `    (${p[0]} ${p[1]})`), ');', '');
   return out.join('\n');
 }
+function exportLayered(m) {
+  const P = pmap(m), z = levels(m), L = m.layers.length, use = edgeUse(m);
+  const verts = [], id = z.map(() => new Map());
+  // only the points that a block with cells touches, level by level
+  z.forEach((h, level) => {
+    const used = new Set(m.blocks.filter(b => (level > 0 && present(b, level - 1)) || (level < L && present(b, level))).flatMap(b => b.v));
+    for (const p of m.points) if (used.has(p.id)) { id[level].set(p.id, verts.length); verts.push([p.x, p.y, h]); }
+  });
+  const out = dictHead(m);
+  verts.forEach((v, i) => out.push(`    ${vec(v).padEnd(36)} // ${i}`));
+  out.push(');', '', 'blocks', '(');
+  m.layers.forEach((layer, k) => m.blocks.forEach((b, i) => {
+    if (!present(b, k)) return;
+    const [a, c1, , d] = b.v;
+    const along = (p, q) => { const g = m.edges[ekey(p, q)].g; return p < q ? g : flipGrading(g); };
+    out.push(`    // block ${i}, layer ${k + 1}`,
+      `    hex (${[...b.v.map(v => id[k].get(v)), ...b.v.map(v => id[k + 1].get(v))].join(' ')})${b.zone ? ' ' + b.zone : ''} (${m.edges[ekey(a, c1)].n} ${m.edges[ekey(a, d)].n} ${layer.nz}) simpleGrading (${gradingText(along(a, c1))} ${gradingText(along(a, d))} ${num(layer.r)})`);
+  }));
+  out.push(');', '', 'edges', '(');
+  for (const [k, e] of Object.entries(m.edges)) {
+    if (!e.curve) continue;
+    const [lo, hi] = ends(k), list = use.get(k);
+    z.forEach((h, level) => {
+      if (!list.some(u => (level > 0 && present(u.block, level - 1)) || (level < L && present(u.block, level)))) return;
+      const pts = e.curve.pts.map(p => vec([p.x, p.y, h]));
+      out.push(`    ${e.curve.type} ${id[level].get(lo)} ${id[level].get(hi)} ` + (e.curve.type === 'arc' ? pts[0] : `(${pts.join(' ')})`));
+    });
+  }
+  out.push(');', '', 'boundary', '(');
+  const patches = layerPatches(m).map(p => ({ ...p, faces: [] }));
+  for (const f of layerFaces(m)) {
+    const [a, b, c, d] = f.block.v;
+    const ids = f.side ? [id[f.k].get(f.a), id[f.k].get(f.b), id[f.k + 1].get(f.b), id[f.k + 1].get(f.a)]
+      : (f.up ? [a, b, c, d] : [a, d, c, b]).map(v => id[f.level].get(v));
+    patches.find(p => p.name === f.patch).faces.push(ids);
+  }
+  return dictTail(m, out, patches);
+}
+/* Patches of a layered mesh that have faces, in writing order. */
+function layerPatches(m) {
+  const has = new Set(layerFaces(m).map(f => f.patch));
+  const all = m.patches.map(p => ({ name: p.name, type: p.type, neighbour: p.neighbour }));
+  if (!all.some(p => p.name === m.obstacle)) all.push({ name: m.obstacle, type: 'wall' });
+  all.push({ name: 'unassigned', type: 'patch' }, ...sidePatches(m).map(s => ({ name: s.name, type: s.type, neighbour: s.neighbour })));
+  return all.filter(p => has.has(p.name));
+}
 
 /* Patches that exist in the finished mesh, with their types. */
 function patchList(m) {
+  if (layered(m)) return layerPatches(m);
   const use = edgeUse(m), P = pmap(m), out = [], has = new Set();
   let free = false;
   for (const [k, l] of use) {
@@ -821,6 +968,7 @@ function load(text) {
       || !Array.isArray(m.blocks) || m.blocks.some(b => !Array.isArray(b.v) || b.v.length !== 4 || b.v.some(i => !P.has(i)))
       || !Array.isArray(m.patches) || !Array.isArray(m.merge) || typeof m.edges !== 'object' || typeof m.boundary !== 'object')
     throw new Error('The project file is damaged.');
+  if (!Array.isArray(m.layers) || m.layers.some(l => !l || !Number.isFinite(l.h))) throw new Error('The project file is damaged.');
   if (typeof m.zones !== 'object' || typeof m.baffles !== 'object' || typeof m.fields !== 'object') throw new Error('The project file is damaged.');
   sync(m);
   return m;
@@ -942,7 +1090,7 @@ function blockGrid(m, bl, cap) {
   return rows;
 }
 
-const api = { addCircle, addRing, bounds, hasCurves, transformObjects, scaleObjects, rotateObjects, mirrorObjects, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
+const api = { layered, present, levels, setSolid, addLayer, removeLayer, layerFaces, extrusion, setExtrusion, addCircle, addRing, bounds, hasCurves, transformObjects, scaleObjects, rotateObjects, mirrorObjects, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
   setDiscretisation, edgeData, edgeUse, addPoint, addBlock, removeBlock, mergePoints, orient, circle,
   samples, inside, segDist, sidePatches, renamePatch, validate, exportDict, load, divisions, flipGrading, clone };
 if (typeof module !== 'undefined') module.exports = api; else root.BM = api;
@@ -985,17 +1133,52 @@ function numbers({ U, nu, L, alpha, D, kr }) {
   return out;
 }
 
+/* ---------- a rectangular body inside a round pipe ---------- */
+function bodyInPipe({ R, length, width, height, start, bodyLength, cell }) {
+  const half = Math.hypot(width, height) / 2, end = length - start - bodyLength;
+  if (!([R, length, width, height, bodyLength, cell].every(v => v > 0) && half < 0.9 * R && start >= 0 && end > -1e-9 * length)) return null;
+  const m = BM.newModel();
+  const g = m.nextId++, count = s => Math.max(2, Math.round(s / cell));
+  m.sideType = 'inout'; m.thickness = length; m.obstacle = 'body';
+  const a = Math.atan2(height, width), angles = [Math.PI + a, 2 * Math.PI - a, a, Math.PI - a];
+  const at = (r, t) => [+(r * Math.cos(t)).toPrecision(12), +(r * Math.sin(t)).toPrecision(12)];
+  const id = p => BM.addPoint(m, p[0], p[1], 1e-9 * R);
+  const inner = angles.map(t => id(at(half, t))), outer = angles.map(t => id(at(R, t)));
+  const block = ids => { m.blocks.push({ id: m.nextId++, v: BM.orient(m, ids), group: g }); return m.blocks[m.blocks.length - 1]; };
+  const core = block(inner.slice());
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    block([inner[i], outer[i], outer[j], inner[j]]);
+    const mid = at(R, angles[i] + ((angles[j] - angles[i] + 2 * Math.PI) % (2 * Math.PI)) / 2);
+    BM.edgeData(m, BM.ekey(outer[i], outer[j])).curve = { type: 'arc', pts: [{ x: mid[0], y: mid[1] }] };
+  }
+  BM.sync(m);
+  const set = (i, j, n) => BM.setDiscretisation(m, BM.ekey(i, j), { n, g: [[1, 1, 1]] });
+  set(inner[0], inner[1], count(width)); set(inner[1], inner[2], count(height)); set(inner[0], outer[0], count(R - half));
+  const parts = [start, bodyLength, Math.max(0, end)];
+  parts.forEach((h, i) => { if (h > 1e-9 * length) m.layers.push({ h: +h.toPrecision(12), nz: count(h), r: 1 }); });
+  core.off = [start > 1e-9 * length ? 1 : 0];
+  m.patches.push({ name: 'pipeWall', type: 'wall' });
+  for (let i = 0; i < 4; i++) m.boundary[BM.ekey(outer[i], outer[(i + 1) % 4])] = 'pipeWall';
+  BM.sync(m);
+  return m;
+}
+
 /* ---------- grid independence ---------- */
 function refine(m, factor) {
   const r = BM.clone(m);
   for (const e of Object.values(r.edges)) e.n = Math.max(e.g.length, Math.round(e.n * factor));
-  if (r.mode !== 'axi' && r.sideType !== 'empty') r.nz = Math.max(1, Math.round(r.nz * factor));
+  r.layers.forEach(l => { l.nz = Math.max(1, Math.round(l.nz * factor)); });
+  if (r.mode !== 'axi' && r.sideType !== 'empty') {
+    r.nz = Math.max(1, Math.round(r.nz * factor));
+    r.blocks.forEach(b => { if (b.nz !== undefined) b.nz = Math.max(1, Math.round(b.nz * factor)); });
+  }
   return r;
 }
 function cellCount(m) {
   return m.blocks.reduce((s, b) => {
     const [a, c, , d] = b.v;
-    return s + m.edges[BM.ekey(a, c)].n * m.edges[BM.ekey(a, d)].n * (m.mode === 'axi' || m.sideType === 'empty' ? 1 : m.nz);
+    return s + m.edges[BM.ekey(a, c)].n * m.edges[BM.ekey(a, d)].n * BM.extrusion(m, b).nz;
   }, 0);
 }
 /* Grid Convergence Index after Celik et al. (2008). Index 1 is the finest mesh. */
@@ -1022,11 +1205,13 @@ const header = (cls, object) => `FoamFile\n{\n    version     2.0;\n    format  
 
 function baffleSTL(m, name) {
   const P = BM.pmap(m), axi = m.mode === 'axi', out = [`solid ${name}`];
-  const h = m.wedgeAngle * Math.PI / 360 * 1.2, t = m.thickness;
-  const at = (q, side) => (axi ? [q.x, q.y * Math.cos(side * h), q.y * Math.sin(side * h)] : [q.x, q.y, side < 0 ? -0.1 * t : 1.1 * t]).map(v => v * m.scale);
+  const h = m.wedgeAngle * Math.PI / 360 * 1.2, use = BM.edgeUse(m);
+  let z = null;
+  const at = (q, side) => (axi ? [q.x, q.y * Math.cos(side * h), q.y * Math.sin(side * h)] : [q.x, q.y, z.z0 + (side < 0 ? -0.1 : 1.1) * z.h]).map(v => v * m.scale);
   const tri = (a, b, c) => out.push('facet normal 0 0 0', 'outer loop', ...[a, b, c].map(v => `vertex ${v.map(num).join(' ')}`), 'endloop', 'endfacet');
   for (const [k, n] of Object.entries(m.baffles)) {
     if (n !== name) continue;
+    z = BM.extrusion(m, use.get(k)[0].block);
     const [a, b] = BM.ends(k), pts = BM.samples(m, a, b, m.edges[k].curve ? 200 : 1, P);
     for (let i = 0; i < pts.length - 1; i++) {
       tri(at(pts[i], -1), at(pts[i + 1], -1), at(pts[i + 1], 1));
@@ -1196,7 +1381,7 @@ function ogrid({ R, core, nCore, nRadial, wallThickness, nWall, length, nz, grad
   return m;
 }
 
-const api = { layerHeight, ergun, turbulence, numbers, refine, cellCount, gci, caseFiles, fieldFile, fieldErrors, bcFor, fieldInit, zip, ogrid, FIELDS, BC_CHOICES, CONSTRAINT };
+const api = { layerHeight, ergun, turbulence, numbers, refine, cellCount, gci, caseFiles, fieldFile, fieldErrors, bcFor, fieldInit, zip, ogrid, bodyInPipe, FIELDS, BC_CHOICES, CONSTRAINT };
 if (typeof module !== 'undefined') module.exports = api; else root.BMCH = api;
 })(this);
 </script>
@@ -1325,30 +1510,32 @@ window.BMView3D = function (canvas, model, ok) {
     loc = { p: gl.getAttribLocation(prog, 'p'), c: gl.getAttribLocation(prog, 'c'), M: gl.getUniformLocation(prog, 'M') };
   }
 
+  /* Layered meshes: only the faces on the boundary, including the surfaces of solid bodies. */
   /* Build surface triangles and mesh lines, centred and scaled to fit a unit sphere. */
   function build() {
     const m = model(), axi = m.mode === 'axi', revolve = axi && $('o3revolve').checked;
     $('o3rev').hidden = !axi; $('o3thick').hidden = axi;
     const T = [], L = [], tc = [], lc = [], legend = new Map();
     if (!m.blocks.length || !ok()) return { T, tc, L, lc, legend };
-    const depth = m.thickness * Math.pow(10, parseFloat($('o3depth').value));
+    const stretch = Math.pow(10, parseFloat($('o3depth').value));
+    const layersOf = b => {
+      if (axi) return layers;
+      const z = BM.extrusion(m, b), n = Math.min(z.nz, 100);
+      return Array.from({ length: n + 1 }, (_, i) => stretch * (z.z0 + z.h * i / n));
+    };
     // the third coordinate: layer positions (z for extrusion, angle for wedge)
     let layers;
     if (axi) {
       const a0 = revolve ? 0 : -m.wedgeAngle * Math.PI / 360, a1 = revolve ? 1.5 * Math.PI : -a0, n = revolve ? 36 : 1;
       layers = Array.from({ length: n + 1 }, (_, i) => a0 + (a1 - a0) * i / n);
-    } else {
-      const n = Math.min(m.nz, 100);
-      layers = Array.from({ length: n + 1 }, (_, i) => depth * i / n);
     }
     const at = (q, w) => axi ? [q.x, q.y * Math.cos(w), q.y * Math.sin(w)] : [q.x, q.y, w];
     const quad = (a, b, c, d, col) => { for (const p of [a, b, c, a, c, d]) { T.push(...p); tc.push(...col); } };
     const line = (a, b) => { L.push(...a, ...b); for (let i = 0; i < 2; i++) lc.push(0.12, 0.14, 0.17); };
     const meshOn = $('o3mesh').checked;
     const cap = Math.min(400, Math.max(40, Math.floor(600 / Math.sqrt(m.blocks.length))));
-    const ends = [layers[0], layers[layers.length - 1]];
-    const caps = axi ? 'wedge faces' : m.sideType === 'empty' ? 'front and back (empty)' : 'front and back';
-    legend.set(caps, NEUTRAL);
+        const caps = axi ? 'wedge faces' : m.sideType === 'empty' ? 'front and back (empty)' : 'front and back';
+    if (!BM.layered(m)) legend.set(caps, NEUTRAL);
     for (const b of m.blocks) {
       const G = BM.blockGrid(m, b, cap), nx = G.length - 1, ny = G[0].length - 1;
       let fill = NEUTRAL;
@@ -1357,32 +1544,61 @@ window.BMView3D = function (canvas, model, ok) {
         fill = [[0.93, 0.76, 0.58], [0.62, 0.86, 0.70], [0.80, 0.68, 0.91], [0.62, 0.84, 0.89], [0.92, 0.66, 0.76], [0.80, 0.88, 0.60]][i % 6];
         legend.set('zone ' + b.zone, fill);
       }
-      ends.forEach(w => {
+      const own = layersOf(b);
+      (BM.layered(m) ? [] : [own[0], own[own.length - 1]]).forEach(w => {
         for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) quad(at(G[i][j], w), at(G[i + 1][j], w), at(G[i + 1][j + 1], w), at(G[i][j + 1], w), fill);
         for (let i = 0; i <= nx; i++) for (let j = 0; j < ny; j++) if (meshOn || i === 0 || i === nx) line(at(G[i][j], w), at(G[i][j + 1], w));
         for (let j = 0; j <= ny; j++) for (let i = 0; i < nx; i++) if (meshOn || j === 0 || j === ny) line(at(G[i][j], w), at(G[i + 1][j], w));
       });
     }
+    function layeredFaces() {
+      const z = BM.levels(m), walls = $('o3walls').checked, grids = new Map();
+      const grid = b => grids.get(b.id) || grids.set(b.id, BM.blockGrid(m, b, cap)).get(b.id);
+      for (const f of BM.layerFaces(m)) {
+        const G = grid(f.block), nx = G.length - 1, ny = G[0].length - 1, isEnd = f.patch !== m.obstacle;
+        if (!f.side) {
+          const h = stretch * z[f.level], col = colourOf(f.patch);
+          for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) quad(at(G[i][j], h), at(G[i + 1][j], h), at(G[i + 1][j + 1], h), at(G[i][j + 1], h), col);
+          for (let i = 0; i <= nx; i++) for (let j = 0; j < ny; j++) if (meshOn || i === 0 || i === nx) line(at(G[i][j], h), at(G[i][j + 1], h));
+          for (let j = 0; j <= ny; j++) for (let i = 0; i < nx; i++) if (meshOn || j === 0 || j === ny) line(at(G[i][j], h), at(G[i + 1][j], h));
+          continue;
+        }
+        const [v0, v1, v2, v3] = f.block.v;
+        const pts = [[v0, v1, () => G.map(c => c[0])], [v1, v2, () => G[nx]], [v2, v3, () => G.map(c => c[ny]).reverse()], [v3, v0, () => G[0].slice().reverse()]]
+          .find(s => s[0] === f.a && s[1] === f.b)[2]();
+        // the walls switch hides the outer walls; the solid body stays
+        const show = walls || !isEnd, n = Math.min(m.layers[f.k].nz, 100), col = colourOf(f.patch);
+        const w = Array.from({ length: n + 1 }, (_, i) => stretch * (z[f.k] + m.layers[f.k].h * i / n));
+        for (let i = 0; i < pts.length - 1 && show; i++) for (let l = 0; l < n; l++) quad(at(pts[i], w[l]), at(pts[i + 1], w[l]), at(pts[i + 1], w[l + 1]), at(pts[i], w[l + 1]), col);
+        for (let i = 0; i < pts.length; i++) if ((show && meshOn) || i === 0 || i === pts.length - 1) line(at(pts[i], w[0]), at(pts[i], w[n]));
+        w.forEach((h, l) => { if ((show && meshOn) || l === 0 || l === n) for (let i = 0; i < pts.length - 1; i++) line(at(pts[i], h), at(pts[i + 1], h)); });
+      }
+    }
     const P = BM.pmap(m);
-    for (const [k, list] of BM.edgeUse(m)) {
+    const colourOf = name => {
+      if (!legend.has(name)) {
+        const idx = m.patches.findIndex(p => p.name === name);
+        legend.set(name, idx < 0 ? (name === m.obstacle ? [0.85, 0.35, 0.25] : [0.5, 0.5, 0.5]) : COLOURS[idx % COLOURS.length]);
+      }
+      return legend.get(name);
+    };
+    if (BM.layered(m)) layeredFaces();
+    else for (const [k, list] of BM.edgeUse(m)) {
       if (list.length !== 1) continue;
+      const walls = $('o3walls').checked, meshSide = meshOn && walls;   // without walls, only their outline is drawn
       const { block, a, b } = list[0];
       if (axi && Math.abs(P.get(a).y) < 1e-9 && Math.abs(P.get(b).y) < 1e-9) continue;
       const G = BM.blockGrid(m, block, cap), [v0, v1, v2, v3] = block.v;
       const sideOf = [[v0, v1, () => G.map(c => c[0])], [v1, v2, () => G[G.length - 1]], [v2, v3, () => G.map(c => c[c.length - 1]).reverse()], [v3, v0, () => G[0].slice().reverse()]];
       const pts = sideOf.find(s => s[0] === a && s[1] === b)[2]();
       const name = m.boundary[k] || 'unassigned';
-      if (!legend.has(name)) {
-        const idx = m.patches.findIndex(p => p.name === name);
-        legend.set(name, idx < 0 ? [0.5, 0.5, 0.5] : COLOURS[idx % COLOURS.length]);
-      }
-      const col = legend.get(name);
-      for (let i = 0; i < pts.length - 1; i++) for (let w = 0; w < layers.length - 1; w++)
-        quad(at(pts[i], layers[w]), at(pts[i + 1], layers[w]), at(pts[i + 1], layers[w + 1]), at(pts[i], layers[w + 1]), col);
-      for (let i = 0; i < pts.length; i++) if (meshOn || i === 0 || i === pts.length - 1)
-        for (let w = 0; w < layers.length - 1; w++) line(at(pts[i], layers[w]), at(pts[i], layers[w + 1]));
-      layers.forEach((w, n) => {
-        if (meshOn || n === 0 || n === layers.length - 1) for (let i = 0; i < pts.length - 1; i++) line(at(pts[i], w), at(pts[i + 1], w));
+      const col = colourOf(name), own = layersOf(block);
+      for (let i = 0; i < pts.length - 1; i++) for (let w = 0; w < own.length - 1 && walls; w++)
+        quad(at(pts[i], own[w]), at(pts[i + 1], own[w]), at(pts[i + 1], own[w + 1]), at(pts[i], own[w + 1]), col);
+      for (let i = 0; i < pts.length; i++) if (meshSide || i === 0 || i === pts.length - 1)
+        for (let w = 0; w < own.length - 1; w++) line(at(pts[i], own[w]), at(pts[i], own[w + 1]));
+      own.forEach((w, n) => {
+        if (meshSide || n === 0 || n === own.length - 1) for (let i = 0; i < pts.length - 1; i++) line(at(pts[i], w), at(pts[i + 1], w));
       });
     }
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -1451,7 +1667,7 @@ window.BMView3D = function (canvas, model, ok) {
   canvas.addEventListener('pointercancel', () => { drag = null; });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.max(0.2, Math.min(200, zoom * Math.exp(-e.deltaY * 0.0012))); render(); }, { passive: false });
-  for (const id of ['o3mesh', 'o3revolve', 'o3depth']) $(id).addEventListener('change', update);
+  for (const id of ['o3mesh', 'o3walls', 'o3revolve', 'o3depth']) $(id).addEventListener('change', update);
   $('o3reset').addEventListener('click', () => { yaw = -0.6; pitch = 0.45; zoom = 1; pan = [0, 0]; render(); });
   new ResizeObserver(render).observe(canvas);
   return { update, show(v) { on = v; update(); } };
@@ -1463,12 +1679,13 @@ window.BMView3D = function (canvas, model, ok) {
 'use strict';
 window.BMTools = function (app) {
   const { el, select } = app, $ = id => document.getElementById(id);
-  const TABS = [['files', 'Case files'], ['fields', 'Boundary fields'], ['numbers', 'Turbulence & numbers'], ['grid', 'Grid study & GCI'], ['ogrid', 'Pipe O-grid']];
+  const TABS = [['files', 'Case files'], ['fields', 'Boundary fields'], ['numbers', 'Turbulence & numbers'], ['grid', 'Grid study & GCI'], ['ogrid', 'Pipe O-grid'], ['body', 'Block in a pipe']];
   let tab = 'files', file = 'system/blockMeshDict';
   const inputs = { U: 1, nu: 1e-6, L: 0.05, alpha: 1.4e-7, D: 1e-9, kr: 0 };
   const study = { factor: 1.5, f1: '', f2: '', f3: '', N1: '', N2: '', N3: '', dim: 2 };
   const pipe = { R: 0.05, core: 0.55, nCore: 10, nRadial: 12, grading: 0.25, wallThickness: 0, nWall: 5, length: 0.5, nz: 40 };
 
+  const body = { R: 0.05, length: 0.3, width: 0.03, height: 0.03, bodyLength: 0.03, start: 0.1, cell: 0.003 };
   const form = (obj, fields, after) => el('div', { className: 'form' }, ...fields.map(([k, label]) => el('label', {}, label,
     el('input', { type: 'number', step: 'any', value: obj[k], onchange: e => { obj[k] = e.target.value === '' ? '' : parseFloat(e.target.value); after(); } }))));
   const table = (head, rows) => el('table', {}, el('tr', {}, ...head.map(h => el('th', {}, h))), ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {}, c)))));
@@ -1563,6 +1780,11 @@ window.BMTools = function (app) {
       }
       out.push(note('Procedure of Celik et al., J. Fluids Eng. 130 (2008) 078001.'));
       return out.filter(Boolean);
+    },
+    body() {
+      return [note('A box (for example a cube) held inside a round pipe, with the fluid meshed all around it. Flow goes along z from the inlet to the outlet. Change the layers later in the Case tab.'),
+        form(body, [['R', 'Pipe radius (m)'], ['length', 'Pipe length (m)'], ['width', 'Box width, x (m)'], ['height', 'Box height, y (m)'], ['bodyLength', 'Box length, z (m)'], ['start', 'Box starts at z (m)'], ['cell', 'Target cell size (m)']], () => {}),
+        el('button', { id: 'bBody', onclick: e => { const m = BMCH.bodyInPipe(body); if (!m) { e.target.textContent = 'Check the sizes: the box must fit inside the pipe'; return; } $('tdlg').close(); app.replace(m, true); } }, 'Create (replaces the drawing; Undo restores it)')];
     },
     ogrid() {
       return [note('Draws a pipe cross-section and extrudes it along the pipe, with inlet and outlet ends. Add a wall thickness for conjugate heat transfer.'),
@@ -1728,7 +1950,8 @@ function draw() {
     const c = toScreen(BM.centre(m, b, BM.pmap(m))), corners = b.v.map(id => toScreen(BM.pmap(m).get(id)));
     const span = Math.max(Math.abs(corners[2].x - corners[0].x), Math.abs(corners[2].y - corners[0].y), Math.abs(corners[3].x - corners[1].x), Math.abs(corners[3].y - corners[1].y));
     if (span < 44) return;
-    g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.fillText('B' + i + (b.zone ? ' · ' + b.zone : ''), c.x, c.y + 4); g.textAlign = 'left';
+    g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; const solid = BM.layered(m) ? (b.off || []).map(k => k + 1) : [];
+    g.fillText('B' + i + (b.zone ? ' · ' + b.zone : '') + (solid.length ? ' · solid ' + solid.join(',') : ''), c.x, c.y + 4); g.textAlign = 'left';
   });
   if (sel && sel.type === 'objects') for (const k of BM.outlineKeys(m, sel.ids)) {
     const [a, b] = BM.ends(k); g.beginPath(); path(BM.samples(m, a, b, 64), true); g.strokeStyle = C.sel; g.lineWidth = 3; g.stroke();
@@ -1876,6 +2099,41 @@ function deleteSelection() {
   if (sel && sel.type === 'block') commit(() => { BM.removeBlock(m, sel.id); });
   else if (sel && sel.type === 'objects') commit(() => { BM.removeBlocks(m, sel.ids); });
 }
+/* Which layers the selected blocks are solid in. */
+function solidControls(ids) {
+  if (!BM.layered(m)) return null;
+  const z = BM.levels(m), list = m.blocks.filter(b => ids.includes(b.id));
+  return el('div', {}, el('h3', {}, 'Solid (no cells) in'), ...m.layers.map((l, k) => {
+    const box = el('input', { type: 'checkbox', checked: list.every(b => !BM.present(b, k)), onchange: e => commit(() => BM.setSolid(m, ids, k, e.target.checked)) });
+    return el('label', { className: 'note', style: 'display:block' }, box, ` layer ${k + 1}  (z = ${+z[k].toPrecision(6)} to ${+z[k + 1].toPrecision(6)})`);
+  }));
+}
+/* Layers along z, listed in the Case tab. */
+function layerControls() {
+  if (!BM.layered(m)) return el('div', {}, el('h3', {}, 'Layers along z'),
+    el('p', { className: 'note' }, 'For a body inside a pipe or duct: split the length into layers, then mark blocks as solid in some of them.'),
+    el('div', { className: 'actions' }, el('button', { id: 'bLayers', onclick: () => commit(() => { BM.addLayer(m); BM.addLayer(m); BM.addLayer(m); }) }, 'Split into 3 layers')));
+  const field = (k, key, label, value) => numberInput(value, v => { m.layers[k][key] = key === 'nz' ? Math.max(1, Math.round(v)) : v; }, { title: label, 'aria-label': `Layer ${k + 1} ${label}` });
+  return el('div', {}, el('h3', {}, 'Layers along z'),
+    el('div', { className: 'layer note' }, el('span', {}, '#'), el('span', {}, 'length'), el('span', {}, 'cells'), el('span', {}, 'expansion'), el('span', {})),
+    ...m.layers.map((l, k) => el('div', { className: 'layer' }, el('span', {}, String(k + 1)), field(k, 'h', 'length', l.h), field(k, 'nz', 'cells', l.nz), field(k, 'r', 'expansion', l.r),
+      el('button', { title: 'Delete layer', onclick: () => commit(() => BM.removeLayer(m, k)) }, '×'))),
+    el('div', { className: 'actions' }, el('button', { onclick: () => commit(() => BM.addLayer(m)) }, 'Add layer')),
+    row('Solid surfaces patch', el('input', { value: m.obstacle, onchange: e => commit(() => { m.obstacle = e.target.value.trim(); }) })),
+    el('p', { className: 'note' }, 'Select a block to make it solid in a layer (Shape tab). Expansion is the last cell divided by the first, along z.'));
+}
+/* Thickness of this shape alone (and of anything joined to it). */
+function extrusionControls(ids) {
+  const first = m.blocks.find(b => b.id === ids[0]), z = BM.extrusion(m, first);
+  const own = m.blocks.some(b => ids.includes(b.id) && (b.z0 !== undefined || b.h !== undefined || b.nz !== undefined));
+  const set = values => BM.setExtrusion(m, ids, values);
+  return el('div', {}, el('h3', {}, 'Extrusion of this shape'),
+    row(m.sideType === 'inout' ? 'Shape length' : 'Shape thickness', numberInput(z.h, v => set({ h: v }))),
+    row('Start z', numberInput(z.z0, v => set({ z0: v }))),
+    m.sideType === 'empty' ? el('p', { className: 'note' }, 'Cells in z: 1, because front and back are empty (2D). Change Front/back in the Case tab for more.')
+      : row('Cells in z', numberInput(z.nz, v => set({ nz: Math.max(1, Math.round(v)) }), { min: 1, step: 1 })),
+    own ? el('div', { className: 'actions' }, el('button', { onclick: () => commit(() => set({ z0: null, h: null, nz: null })) }, 'Use the case values')) : null);
+}
 /* Exact position and size, rotation and mirroring. */
 function sizeControls() {
   const ids = selectedBlocks(), b = BM.bounds(m, ids), w = b.x1 - b.x0, h = b.y1 - b.y0, locked = BM.hasCurves(m, ids);
@@ -1891,7 +2149,8 @@ function sizeControls() {
     el('div', { className: 'actions' },
       el('button', { onclick: () => commit(() => BM.rotateObjects(m, ids, 90)) }, 'Rotate 90°'),
       el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, true)) }, 'Mirror ↔'),
-      el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, false)) }, 'Mirror ↕')));
+      el('button', { onclick: () => commit(() => BM.mirrorObjects(m, ids, false)) }, 'Mirror ↕')),
+    m.mode === 'axi' || BM.layered(m) ? null : extrusionControls(ids));
 }
 
 /* ---------- resize handles and right-click menu ---------- */
@@ -2145,6 +2404,7 @@ function selectionCard() {
         const z = v === '\u0000new' ? newZone() : v;
         if (z) b.zone = z; else delete b.zone;
       }))),
+      solidControls([b.id]),
       el('button', { onclick: () => commit(() => { BM.removeBlock(m, b.id); }) }, 'Delete block'),
       objectButtons());
   }
@@ -2322,10 +2582,14 @@ function caseCard() {
     row('Scale', numberInput(m.scale, v => { m.scale = v; }, { title: 'convertToMeters' }))];
   if (m.mode === 'axi') kids.push(row('Wedge angle', numberInput(m.wedgeAngle, v => { m.wedgeAngle = v; })),
     el('p', { className: 'note' }, 'x is the axis and y is the radius. Vertices at y = 0 are collapsed.'));
-  else kids.push(row(m.sideType === 'inout' ? 'Length' : 'Thickness', numberInput(m.thickness, v => { m.thickness = v; })),
+  else if (!BM.layered(m)) kids.push(m.blocks.some(b => b.h !== undefined) ? el('p', { className: 'note' }, 'Some shapes have their own thickness (Shape tab). The value here is for the others.') : null,
+    row(m.sideType === 'inout' ? 'Length' : 'Thickness', numberInput(m.thickness, v => { m.thickness = v; })),
     row('Front/back', select(BM.SIDE_TYPES.map(t => [t, t === 'inout' ? 'inlet and outlet (pipe)' : t]), m.sideType, v => commit(() => { m.sideType = v; if (v === 'empty') m.nz = 1; }))),
     m.sideType === 'inout' && el('div', { className: 'pair' }, ...[0, 1].map(i => el('input', { value: m.sideNames[i], 'aria-label': i ? 'Front patch name' : 'Back patch name', onchange: e => commit(() => { m.sideNames[i] = e.target.value.trim(); }) }))),
-    m.sideType !== 'empty' && row('nz', numberInput(m.nz, v => { m.nz = Math.max(1, Math.round(v)); }, { min: 1, step: 1 })));
+    m.sideType !== 'empty' && row('nz', numberInput(m.nz, v => { m.nz = Math.max(1, Math.round(v)); }, { min: 1, step: 1 })), layerControls());
+  else kids.push(row('Ends', select(BM.SIDE_TYPES.filter(t => t !== 'empty').map(t => [t, t === 'inout' ? 'inlet and outlet (pipe)' : t]), m.sideType, v => commit(() => { m.sideType = v; }))),
+    m.sideType === 'inout' && el('div', { className: 'pair' }, ...[0, 1].map(i => el('input', { value: m.sideNames[i], 'aria-label': i ? 'Outlet patch name' : 'Inlet patch name', onchange: e => commit(() => { m.sideNames[i] = e.target.value.trim(); }) }))),
+    layerControls());
   return card('Case', ...kids);
 }
 

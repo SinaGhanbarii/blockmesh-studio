@@ -1,0 +1,16 @@
+solvers
+{
+    p { solver GAMG; smoother GaussSeidel; tolerance 1e-8; relTol 0.05; }
+    U
+    {
+        solver smoothSolver; smoother symGaussSeidel;
+        tolerance 1e-9; relTol 0.1;
+    }
+}
+SIMPLE
+{
+    consistent yes;
+    nNonOrthogonalCorrectors 1;
+    residualControl { p 1e-5; U 1e-6; }
+}
+relaxationFactors { equations { U 0.9; } }

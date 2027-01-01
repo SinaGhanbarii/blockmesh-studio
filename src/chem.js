@@ -35,17 +35,52 @@ function numbers({ U, nu, L, alpha, D, kr }) {
   return out;
 }
 
+/* ---------- a rectangular body inside a round pipe ---------- */
+function bodyInPipe({ R, length, width, height, start, bodyLength, cell }) {
+  const half = Math.hypot(width, height) / 2, end = length - start - bodyLength;
+  if (!([R, length, width, height, bodyLength, cell].every(v => v > 0) && half < 0.9 * R && start >= 0 && end > -1e-9 * length)) return null;
+  const m = BM.newModel();
+  const g = m.nextId++, count = s => Math.max(2, Math.round(s / cell));
+  m.sideType = 'inout'; m.thickness = length; m.obstacle = 'body';
+  const a = Math.atan2(height, width), angles = [Math.PI + a, 2 * Math.PI - a, a, Math.PI - a];
+  const at = (r, t) => [+(r * Math.cos(t)).toPrecision(12), +(r * Math.sin(t)).toPrecision(12)];
+  const id = p => BM.addPoint(m, p[0], p[1], 1e-9 * R);
+  const inner = angles.map(t => id(at(half, t))), outer = angles.map(t => id(at(R, t)));
+  const block = ids => { m.blocks.push({ id: m.nextId++, v: BM.orient(m, ids), group: g }); return m.blocks[m.blocks.length - 1]; };
+  const core = block(inner.slice());
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    block([inner[i], outer[i], outer[j], inner[j]]);
+    const mid = at(R, angles[i] + ((angles[j] - angles[i] + 2 * Math.PI) % (2 * Math.PI)) / 2);
+    BM.edgeData(m, BM.ekey(outer[i], outer[j])).curve = { type: 'arc', pts: [{ x: mid[0], y: mid[1] }] };
+  }
+  BM.sync(m);
+  const set = (i, j, n) => BM.setDiscretisation(m, BM.ekey(i, j), { n, g: [[1, 1, 1]] });
+  set(inner[0], inner[1], count(width)); set(inner[1], inner[2], count(height)); set(inner[0], outer[0], count(R - half));
+  const parts = [start, bodyLength, Math.max(0, end)];
+  parts.forEach((h, i) => { if (h > 1e-9 * length) m.layers.push({ h: +h.toPrecision(12), nz: count(h), r: 1 }); });
+  core.off = [start > 1e-9 * length ? 1 : 0];
+  m.patches.push({ name: 'pipeWall', type: 'wall' });
+  for (let i = 0; i < 4; i++) m.boundary[BM.ekey(outer[i], outer[(i + 1) % 4])] = 'pipeWall';
+  BM.sync(m);
+  return m;
+}
+
 /* ---------- grid independence ---------- */
 function refine(m, factor) {
   const r = BM.clone(m);
   for (const e of Object.values(r.edges)) e.n = Math.max(e.g.length, Math.round(e.n * factor));
-  if (r.mode !== 'axi' && r.sideType !== 'empty') r.nz = Math.max(1, Math.round(r.nz * factor));
+  r.layers.forEach(l => { l.nz = Math.max(1, Math.round(l.nz * factor)); });
+  if (r.mode !== 'axi' && r.sideType !== 'empty') {
+    r.nz = Math.max(1, Math.round(r.nz * factor));
+    r.blocks.forEach(b => { if (b.nz !== undefined) b.nz = Math.max(1, Math.round(b.nz * factor)); });
+  }
   return r;
 }
 function cellCount(m) {
   return m.blocks.reduce((s, b) => {
     const [a, c, , d] = b.v;
-    return s + m.edges[BM.ekey(a, c)].n * m.edges[BM.ekey(a, d)].n * (m.mode === 'axi' || m.sideType === 'empty' ? 1 : m.nz);
+    return s + m.edges[BM.ekey(a, c)].n * m.edges[BM.ekey(a, d)].n * BM.extrusion(m, b).nz;
   }, 0);
 }
 /* Grid Convergence Index after Celik et al. (2008). Index 1 is the finest mesh. */
@@ -72,11 +107,13 @@ const header = (cls, object) => `FoamFile\n{\n    version     2.0;\n    format  
 
 function baffleSTL(m, name) {
   const P = BM.pmap(m), axi = m.mode === 'axi', out = [`solid ${name}`];
-  const h = m.wedgeAngle * Math.PI / 360 * 1.2, t = m.thickness;
-  const at = (q, side) => (axi ? [q.x, q.y * Math.cos(side * h), q.y * Math.sin(side * h)] : [q.x, q.y, side < 0 ? -0.1 * t : 1.1 * t]).map(v => v * m.scale);
+  const h = m.wedgeAngle * Math.PI / 360 * 1.2, use = BM.edgeUse(m);
+  let z = null;
+  const at = (q, side) => (axi ? [q.x, q.y * Math.cos(side * h), q.y * Math.sin(side * h)] : [q.x, q.y, z.z0 + (side < 0 ? -0.1 : 1.1) * z.h]).map(v => v * m.scale);
   const tri = (a, b, c) => out.push('facet normal 0 0 0', 'outer loop', ...[a, b, c].map(v => `vertex ${v.map(num).join(' ')}`), 'endloop', 'endfacet');
   for (const [k, n] of Object.entries(m.baffles)) {
     if (n !== name) continue;
+    z = BM.extrusion(m, use.get(k)[0].block);
     const [a, b] = BM.ends(k), pts = BM.samples(m, a, b, m.edges[k].curve ? 200 : 1, P);
     for (let i = 0; i < pts.length - 1; i++) {
       tri(at(pts[i], -1), at(pts[i + 1], -1), at(pts[i + 1], 1));
@@ -246,6 +283,6 @@ function ogrid({ R, core, nCore, nRadial, wallThickness, nWall, length, nz, grad
   return m;
 }
 
-const api = { layerHeight, ergun, turbulence, numbers, refine, cellCount, gci, caseFiles, fieldFile, fieldErrors, bcFor, fieldInit, zip, ogrid, FIELDS, BC_CHOICES, CONSTRAINT };
+const api = { layerHeight, ergun, turbulence, numbers, refine, cellCount, gci, caseFiles, fieldFile, fieldErrors, bcFor, fieldInit, zip, ogrid, bodyInPipe, FIELDS, BC_CHOICES, CONSTRAINT };
 if (typeof module !== 'undefined') module.exports = api; else root.BMCH = api;
 })(this);

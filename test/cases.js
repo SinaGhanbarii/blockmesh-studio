@@ -50,6 +50,24 @@ module.exports = (BM, EX) => {
   // rotated and mirrored shapes
   [m, b] = B(); BM.addTriangle(m, [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 1 }]); BM.mirrorObjects(m, [m.blocks[0].id], true); BM.rotateObjects(m, [m.blocks[0].id], 37);
   BM.addRing(m, 5, 0, 1, 0.5); BM.mirrorObjects(m, [m.blocks[3].id], false); out.push({ name: 'rotated mirrored', model: m, allowFree: true });
+  // separate shapes with their own extrusion: a cube inside a hollow cylinder
+  [m, b] = B(); m.sideType = 'wall';
+  BM.addRing(m, 0, 0, 1, 0.6); BM.setExtrusion(m, [m.blocks[0].id], { h: 2, nz: 20 });
+  b.rect(-0.25, -0.25, 0.25, 0.25); BM.setExtrusion(m, [m.blocks[m.blocks.length - 1].id], { z0: 0.75, h: 0.5, nz: 5 });
+  out.push({ name: 'cube in hollow cylinder', model: m, cells: 320 * 20 + m.edges[Object.keys(m.edges).pop()].n ** 2 * 5, allowFree: true,
+    zRange: [0, 2] });
+  // joined blocks must agree
+  [m, b] = B(); b.rect(0, 0, 1, 1); b.rect(1, 0, 2, 1); m.blocks[1].h = 0.4;
+  out.push({ name: 'joined blocks with different thickness', model: m, expectError: /another thickness/ });
+  // a cube inside a round pipe, fluid all around it: three layers, centre block solid in the middle one
+  const CH = require('../src/chem.js');
+  m = CH.bodyInPipe({ R: 0.05, length: 0.3, width: 0.03, height: 0.03, bodyLength: 0.03, start: 0.1, cell: 0.003 });
+  out.push({ name: 'cube in a pipe', model: m, cells: BM.layerFaces(m) && CH.cellCount(m), zRange: [0, 0.3], regions: 1,
+    volume: Math.PI * 0.05 ** 2 * 0.3 - 0.03 ** 3, bodyArea: 6 * 0.03 ** 2 });
+  m = BM.load(JSON.stringify(m)); BM.removeLayer(m, 0);
+  out.push({ name: 'body touching the inlet', model: m, cells: CH.cellCount(m), zRange: [0, 0.2], regions: 1, volume: Math.PI * 0.05 ** 2 * 0.2 - 0.03 ** 3, bodyArea: 5 * 0.03 ** 2 });
+  m = BM.load(JSON.stringify(m)); m.blocks.forEach(b => { b.off = [0]; });
+  out.push({ name: 'a layer with no cells', model: m, expectError: /layer has no cells/ });
   // guardrails
   [m, b] = B(); b.quad([0, 0], [1, 0], [0.2, 0.2], [0, 1]); out.push({ name: 'non-convex', model: m, expectError: /convex/ });
   [m, b] = B(); b.rect(0, 0, 1, 1); b.rect(0.5, 0.5, 1.5, 1.5); out.push({ name: 'overlap', model: m, expectError: /overlap/ });

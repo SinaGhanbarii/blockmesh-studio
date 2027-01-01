@@ -3,12 +3,13 @@
 'use strict';
 window.BMTools = function (app) {
   const { el, select } = app, $ = id => document.getElementById(id);
-  const TABS = [['files', 'Case files'], ['fields', 'Boundary fields'], ['numbers', 'Turbulence & numbers'], ['grid', 'Grid study & GCI'], ['ogrid', 'Pipe O-grid']];
+  const TABS = [['files', 'Case files'], ['fields', 'Boundary fields'], ['numbers', 'Turbulence & numbers'], ['grid', 'Grid study & GCI'], ['ogrid', 'Pipe O-grid'], ['body', 'Block in a pipe']];
   let tab = 'files', file = 'system/blockMeshDict';
   const inputs = { U: 1, nu: 1e-6, L: 0.05, alpha: 1.4e-7, D: 1e-9, kr: 0 };
   const study = { factor: 1.5, f1: '', f2: '', f3: '', N1: '', N2: '', N3: '', dim: 2 };
   const pipe = { R: 0.05, core: 0.55, nCore: 10, nRadial: 12, grading: 0.25, wallThickness: 0, nWall: 5, length: 0.5, nz: 40 };
 
+  const body = { R: 0.05, length: 0.3, width: 0.03, height: 0.03, bodyLength: 0.03, start: 0.1, cell: 0.003 };
   const form = (obj, fields, after) => el('div', { className: 'form' }, ...fields.map(([k, label]) => el('label', {}, label,
     el('input', { type: 'number', step: 'any', value: obj[k], onchange: e => { obj[k] = e.target.value === '' ? '' : parseFloat(e.target.value); after(); } }))));
   const table = (head, rows) => el('table', {}, el('tr', {}, ...head.map(h => el('th', {}, h))), ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {}, c)))));
@@ -103,6 +104,11 @@ window.BMTools = function (app) {
       }
       out.push(note('Procedure of Celik et al., J. Fluids Eng. 130 (2008) 078001.'));
       return out.filter(Boolean);
+    },
+    body() {
+      return [note('A box (for example a cube) held inside a round pipe, with the fluid meshed all around it. Flow goes along z from the inlet to the outlet. Change the layers later in the Case tab.'),
+        form(body, [['R', 'Pipe radius (m)'], ['length', 'Pipe length (m)'], ['width', 'Box width, x (m)'], ['height', 'Box height, y (m)'], ['bodyLength', 'Box length, z (m)'], ['start', 'Box starts at z (m)'], ['cell', 'Target cell size (m)']], () => {}),
+        el('button', { id: 'bBody', onclick: e => { const m = BMCH.bodyInPipe(body); if (!m) { e.target.textContent = 'Check the sizes: the box must fit inside the pipe'; return; } $('tdlg').close(); app.replace(m, true); } }, 'Create (replaces the drawing; Undo restores it)')];
     },
     ogrid() {
       return [note('Draws a pipe cross-section and extrudes it along the pipe, with inlet and outlet ends. Add a wall thickness for conjugate heat transfer.'),

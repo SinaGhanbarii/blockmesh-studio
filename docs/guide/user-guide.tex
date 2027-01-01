@@ -1,0 +1,393 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=24mm]{geometry}
+\usepackage{microtype,parskip,graphicx,xcolor,booktabs,tabularx,longtable,array,enumitem,caption,verbatim}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=*}
+\newcommand{\ui}[1]{\textbf{#1}}
+\newcommand{\file}[1]{\texttt{#1}}
+\newcommand{\shot}[3][\linewidth]{\begin{figure}[htbp]\centering\fbox{\includegraphics[width=\dimexpr#1-2\fboxsep-2\fboxrule]{img/#2}}\caption{#3}\label{fig:#2}\end{figure}}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}\renewcommand{\floatpagefraction}{0.75}\renewcommand{\textfraction}{0.07}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\begin{document}
+\begin{titlepage}
+\centering\vspace*{35mm}
+{\Huge\bfseries BlockMesh Studio\par}\vspace{6mm}
+{\Large User's Guide\par}\vspace{4mm}
+{Version 0.2.0 (beta)\par}\vspace{12mm}
+{\large Sina GhanbariPakdehi\par}\vspace{3mm}
+{January 2027\par}
+\vfill
+\begin{minipage}{0.85\linewidth}\small
+A browser tool for drawing multi-block topologies and exporting an OpenFOAM \file{blockMeshDict}.
+This guide describes a beta version. Check every mesh with \file{checkMesh} and validate every result before relying on it.
+
+\medskip
+This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via
+www.openfoam.com, and owner of the OPENFOAM\textregistered{} and OpenCFD\textregistered{} trade marks.
+\end{minipage}
+\end{titlepage}
+\tableofcontents
+\clearpage
+
+\section{What the tool does}
+You draw a cross-section as four-sided blocks, set cell counts, grading and boundary patches, and export a clean
+\file{blockMeshDict}. It handles:
+\begin{itemize}
+\item 2D cases with \file{empty} front and back;
+\item straight extrusions, such as pipes and ducts, including solid bodies inside them;
+\item axisymmetric (wedge) cases;
+\item zones, porous media, volume sources, baffles and multi-region (conjugate heat) set-ups.
+\end{itemize}
+It does not do general 3D layouts, STL import, \file{project} edges, \file{\#calc} variables or import of an existing
+dictionary. It is a pre-processor: it does not run a solver, and it does not judge mesh quality.
+
+\section{Getting started}
+Open \file{dist/blockmesh-studio.html} in a web browser. Nothing is installed and no server is needed.
+You need OpenFOAM only to run \file{blockMesh} on the exported file.
+
+On a first visit, and whenever you press \ui{New}, the start screen offers a blank drawing, a saved project or an
+example (Figure~\ref{fig:start}). Later visits reopen your last drawing, if the browser allows local storage.
+
+\shot[0.8\linewidth]{start}{The start screen.}
+
+\subsection{The window}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Area & Contents\\ \midrule
+Top bar & Examples, \ui{New}, \ui{Open project}, \ui{Save project}, \ui{Undo}, \ui{Redo}, \ui{Show blockMeshDict}, \ui{Tools \& case files}, \ui{Help}, \ui{About}, and the status of the checks.\\
+Toolbar & \ui{2D edit} or \ui{3D view}, drawing tools, \ui{Snap}, \ui{Cell preview}, \ui{Fit view}.\\
+Canvas & The drawing, with a key of the patches. A hint below it says what the current tool expects.\\
+Side panel & Tabs \ui{Shape}, \ui{Boundaries}, \ui{Mesh} and \ui{Case}, and the list of checks.\\
+\bottomrule
+\end{tabularx}
+
+\shot{cavity}{The main window with the lid-driven cavity example and the \ui{Boundaries} tab.}
+
+\subsection{Saving your work}
+\ui{Save project} writes a \file{.json} file. \textbf{This is your source file.} The dictionary is generated from it
+and cannot be read back. The browser's automatic copy is a convenience only, so save a project file for anything you
+want to keep. \ui{Open project} loads it again.
+
+\section{Drawing}
+\begin{longtable}{@{}llp{0.66\linewidth}@{}}
+\toprule
+Tool & Key & How to use it\\ \midrule \endhead
+Select & V & Click to select, drag to move.\\
+Rectangle & R & Drag from one corner to the opposite corner.\\
+4 points & Q & Click four corners in order.\\
+Circle & C & Drag from the centre. Makes five blocks (an O-grid).\\
+Ring & H & Drag from the centre for the outer radius, then click inside for the hole. Makes four blocks.\\
+Triangle & T & Click three corners. Makes three blocks.\\
+Extrude & E & Drag an outer edge outwards to add a neighbouring block.\\
+\bottomrule
+\end{longtable}
+
+After drawing, the tool returns to \ui{Select}; hold Shift while drawing to keep the tool. Esc cancels.
+
+\textbf{Snap and linking.} Corners are placed on the snap grid, or on an existing vertex when close to one.
+Blocks that share vertices are connected. Blocks that only touch, without sharing vertices, are not, and the checks
+warn about it. Set \ui{Snap} to 0 to switch the grid off.
+
+\textbf{Units.} Coordinates are multiplied by \ui{Scale} (\file{convertToMeters}) in the \ui{Case} tab.
+
+\subsection{Selecting and editing shapes}
+A \emph{shape} is everything joined by shared vertices or grouped together.
+\begin{itemize}
+\item Drag a shape to move it. A corner brought near another corner joins it.
+\item Shift-click adds or removes a shape. Shift-drag on empty space selects with a box.
+\item Square handles resize the selection. Curved shapes keep their proportions.
+\item The \ui{Shape} tab gives exact position, size, rotation and mirroring.
+\item Right-click opens a menu: copy, duplicate, group, rotate, mirror, delete, paste and patches.
+\item Click a single vertex to type its coordinates. Drag it onto another vertex to weld the two.
+\item \ui{Delete block} removes one block of a shape.
+\end{itemize}
+
+\section{Cells, grading and curves}
+\subsection{Cell counts and grading}
+Click a block to set \ui{nx (x1)} and \ui{ny (x2)}. Click an edge for full control (Figure~\ref{fig:edge}).
+\file{blockMesh} needs matching counts on opposite edges, so the tool keeps counts \emph{and grading} identical along
+the whole chain of linked edges; the linked edges are shown dashed.
+
+\begin{itemize}
+\item \ui{Cells}: number of cells along the edge.
+\item \ui{Expansion}: last cell size divided by first cell size, in the direction of the arrow. \ui{Reverse} flips it.
+\item \ui{Fine at both ends}: two sections, refined towards both ends.
+\item \ui{Grading sections}: one line per section with the length fraction, cell fraction and expansion ratio.
+\end{itemize}
+Grading is written as chain-wide \file{simpleGrading}. Opposite sides of a block cannot be graded differently.
+
+\shot{edge}{An edge selected: patch, cells, grading and shape.}
+
+\subsection{Curved edges}
+Set \ui{Shape} to \file{arc}, \file{spline} or \file{polyLine}. Drag the control points on the canvas or type them.
+An arc has one point; the others take more with \ui{Add control point} (Figure~\ref{fig:curved}).
+
+\shot{curved}{A curved channel built with arcs.}
+
+\subsection{Near-wall sizing (y+)}
+In the \ui{Mesh} tab (Figure~\ref{fig:mesh}):
+\begin{enumerate}
+\item choose the approach (wall functions or resolved wall) and the target $y^+$;
+\item enter the flow type, velocity $U$, kinematic viscosity $\nu$ and the Reynolds length;
+\item select \emph{one} edge that runs away from a wall;
+\item check \ui{Wall at} and press \ui{Apply to selected edge}.
+\end{enumerate}
+The first cell height is $h = 2\,y^+\nu/u_\tau$, with $u_\tau = U\sqrt{C_f/2}$. $C_f$ comes from the Petukhov
+correlation for internal flow or $0.027\,Re^{-1/7}$ for a flat plate. Below $Re = 3000$ the flow is treated as laminar.
+For resolved walls, thermal and species layers can be included; the cell is thinned by $Pr^{-1/3}$ or $Sc^{-1/3}$.
+These are estimates: check \file{yPlus} after solving. The turbulence model itself is chosen in your case files.
+
+\shot{mesh}{Near-wall sizing and zones in the \ui{Mesh} tab.}
+
+\section{Boundaries}
+Click an \emph{outer} edge and set \ui{Patch} (Shift-click selects several). Rename patches and set their type in the
+\ui{Boundaries} tab. Types are \file{patch}, \file{wall}, \file{symmetry}, \file{symmetryPlane}, \file{empty} and
+\file{cyclic}. A cyclic patch needs a neighbour, and both need the same number of faces.
+
+Outer edges without a patch are exported as \file{unassigned}, with a warning. Internal faces are never written.
+\ui{mergePatchPairs} can be added at the bottom of the tab. Patch names use letters, digits and underscores, and do
+not start with a digit.
+
+\section{Case settings and the third direction}
+\subsection{2D and straight extrusion}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+\ui{Front/back} & Use\\ \midrule
+\file{empty} & 2D simulation, one cell in $z$.\\
+inlet and outlet & Flow along $z$, as in a pipe. You can rename the two patches.\\
+\file{wall}, \file{patch} & 3D with the ends as walls or open patches (\file{front}, \file{back}).\\
+\file{symmetryPlane} & 3D with symmetry at the ends.\\
+\file{cyclic} & Periodic in $z$.\\
+\bottomrule
+\end{tabularx}
+
+Set \ui{Thickness} (or \ui{Length}) and, except for \file{empty}, \ui{nz}.
+
+\subsection{A different thickness for each shape}
+Select a shape and use \ui{Extrusion of this shape} in the \ui{Shape} tab: thickness, \ui{Start z} and cells in $z$.
+Shapes that share corners must use the same values. Shapes that do not touch are \textbf{separate mesh regions}:
+no flow or heat passes between them. For a body surrounded by fluid, use layers.
+
+\subsection{Layers: a body inside a pipe or duct}
+Layers repeat the drawing along $z$. In each layer any block can be \emph{solid}, which means it has no cells; its
+surfaces become a wall.
+
+The quickest way is \ui{Tools \& case files}, \ui{Block in a pipe} (Figure~\ref{fig:bodyform}). By hand:
+\begin{enumerate}
+\item draw the cross-section so that some blocks match the cross-section of the body;
+\item in the \ui{Case} tab press \ui{Split into 3 layers};
+\item set the length, number of cells and expansion of each layer (Figure~\ref{fig:layers});
+\item select the body's block and, in the \ui{Shape} tab, tick the layers in which it is solid.
+\end{enumerate}
+The patch for the body is called \file{obstacle} (\file{body} from the template); you can rename it.
+Layers cannot be combined with \file{empty} ends, baffles or axisymmetric cases, and they replace the per-shape
+thickness. Bodies that cannot be built from blocks extruded along $z$, such as spheres, are not possible.
+
+\shot[0.9\linewidth]{bodyform}{The \ui{Block in a pipe} form.}
+\shot{layers}{Three layers, with the centre block solid in layer 2.}
+\shot{cube3d}{The same case in the 3D view with \ui{Side walls} unticked.}
+
+\subsection{Axisymmetric cases}
+Choose \ui{Type}: \ui{Axisymmetric wedge}. Then $x$ is the axis and $y$ the radius. Vertices at $y=0$ are collapsed,
+\file{wedgeFront} and \file{wedgeBack} are created, and the wedge angle is normally 5 degrees or less.
+
+\section{The 3D view}
+Press \ui{3D view}. Drag to rotate, Shift-drag to pan, scroll to zoom. Boundaries are coloured by patch.
+Options: \ui{Mesh lines}; \ui{Side walls} (untick to see inside); \ui{Depth} to exaggerate a thin extrusion; and
+\ui{Revolve 270°} for axisymmetric cases. The last two change the display only. The cell lines are a preview;
+\file{blockMesh} defines the real points.
+
+\section{Chemical engineering features}
+\subsection{Zones, porous media and sources}
+In the \ui{Mesh} tab press \ui{Add zone} and choose \ui{fluid}, \ui{porous} or \ui{solid}; then select a block and set
+its \ui{Zone} (Figure~\ref{fig:zones}). A porous zone takes a particle diameter and porosity, and its
+Darcy--Forchheimer coefficients follow the Ergun equation (superficial velocity). A zone can also have a volume source
+for one field, in the units of that equation.
+
+\subsection{Multi-region (conjugate heat)}
+Tick \ui{Multi-region}. Every block must be in a zone and there must be at least two zones. The case files include
+\file{regionProperties} and the \file{splitMeshRegions} step. Boundary fields are not generated for multi-region
+cases. Conjugate heat transfer has \textbf{not yet been verified}.
+
+\shot{zones}{A pipe with fluid and solid-wall zones.}
+
+\subsection{Baffles}
+Select one \emph{internal} edge and give it a \ui{Baffle name}. The case files include an STL surface,
+\file{createBafflesDict} and the \file{createBaffles} step. The patches are called \file{name\_a} and \file{name\_b}.
+
+\subsection{Pipe O-grid template}
+\ui{Tools \& case files}, \ui{Pipe O-grid} asks for the radius, length, cell numbers, radial grading and, for
+conjugate heat, a solid wall thickness.
+
+\section{Export and case files}
+\ui{Show blockMeshDict} shows the dictionary, with \ui{Copy} and \ui{Download}. Put it in your case's \file{system}
+folder and run:
+\begin{verbatim}
+blockMesh
+checkMesh
+\end{verbatim}
+\ui{Tools \& case files}, \ui{Case files} also lists the other files your drawing defines and downloads them as one
+zip file. Unzip it into the case folder and run \file{sh Allmesh}. You still provide \file{controlDict},
+\file{fvSchemes}, \file{fvSolution} and the physical properties. The files are written for openfoam.com releases.
+
+\subsection{Boundary fields}
+In \ui{Boundary fields}, tick the fields your solver needs (Figure~\ref{fig:fields}). The suggested conditions are
+starting points. \textbf{Set the inlet values yourself}, because they start at zero. Dimensions are those of the
+incompressible solvers. For a heat flux $q$ on \file{T}, use \file{fixedGradient} with gradient $q/k$, where $k$ is
+the thermal conductivity.
+
+\shot[0.9\linewidth]{fields}{Boundary fields for the cube in a pipe.}
+
+\section{Numbers and grid studies}
+\subsection{Turbulence and dimensionless numbers}
+Enter velocity, length and properties to obtain $Re$, $Pr$, $Sc$, P\'eclet and Damk\"ohler numbers, and inlet
+estimates of $k$, $\varepsilon$ and $\omega$ (Figure~\ref{fig:numbers}). The estimates assume fully developed internal
+flow: intensity $0.16\,Re^{-1/8}$ and mixing length $0.07D$.
+
+\shot[0.9\linewidth]{numbers}{Dimensionless numbers and inlet estimates.}
+
+\subsection{Grid study and GCI}
+\begin{enumerate}
+\item Choose a refinement ratio and press \ui{Download three dictionaries}. The mesh on screen is the medium one.
+\item Solve all three and enter the cell counts and one result from each.
+\item Read the observed order, extrapolated value and Grid Convergence Index (Celik et al., \emph{J.~Fluids Eng.}
+130, 078001, 2008).
+\end{enumerate}
+Grading is kept, so near-wall cell sizes, and $y^+$, change between meshes (Figure~\ref{fig:grid}).
+
+\shot[0.9\linewidth]{grid}{The grid study page.}
+
+\clearpage
+\section{Worked example 1: lid-driven cavity, $Re = 100$}
+The cavity has side 0.1~m and lid speed 0.1~m/s. With $\nu = 10^{-4}$~m$^2$/s this gives $Re = 100$.
+
+\subsection{Draw and export}
+\begin{enumerate}
+\item Press \ui{New}, \ui{Blank drawing}; leave \ui{Snap} at 0.1.
+\item Draw a \ui{Rectangle} from $(0,0)$ to $(1,1)$. In the \ui{Case} tab set \ui{Scale} to 0.1.
+\item Click the top edge; in \ui{Shape} set \ui{Patch} to \ui{New patch}. In \ui{Boundaries} rename it
+\file{movingWall}.
+\item Click the bottom edge, Shift-click both side edges, give them one new patch and rename it \file{fixedWalls}.
+\item Click the bottom edge, set \ui{Cells} to 30 and press \ui{Fine at both ends}. Repeat for the left edge.
+\item In \ui{Tools \& case files}, \ui{Boundary fields}, tick \file{U} and \file{p}. Set \file{U} on
+\file{movingWall} to \file{fixedValue}, \file{(0.1 0 0)}.
+\item In \ui{Case files} press \ui{Download all} and unzip into a new folder.
+\end{enumerate}
+The front and back are written as \file{frontAndBack}, type \file{empty}. The \ui{Lid-driven cavity} example is a similar
+drawing with stronger grading and without the fields.
+
+\subsection{Solve}
+Add the following four files to the case folder. Each begins with the usual header, where \emph{NAME} is the file name:
+\begin{verbatim}
+FoamFile { version 2.0; format ascii; class dictionary; object NAME; }
+\end{verbatim}
+\file{system/controlDict}
+\verbatiminput{cases/cavity/controlDict}
+\file{system/fvSchemes}
+\verbatiminput{cases/cavity/fvSchemes}
+\file{system/fvSolution}
+\verbatiminput{cases/cavity/fvSolution}
+\file{constant/transportProperties}
+\verbatiminput{cases/cavity/transportProperties}
+Then, in an OpenFOAM terminal:
+\begin{verbatim}
+sh Allmesh
+icoFoam
+touch case.foam      # open this file in ParaView
+\end{verbatim}
+
+\section{Worked example 2: a cube in a pipe}
+A 3~cm cube sits in a pipe of radius 5~cm and length 30~cm. The inlet speed is 0.01~m/s and
+$\nu = 10^{-5}$~m$^2$/s, so $Re = 100$ based on the pipe diameter.
+
+\begin{enumerate}
+\item \ui{Tools \& case files}, \ui{Block in a pipe}: keep the values shown and press \ui{Create}. The mesh has
+49\,000 cells.
+\item In \ui{Boundary fields} tick \file{U} and \file{p}. Set \file{U} on \file{inlet} to \file{(0 0 0.01)}.
+\item In \ui{Case files} press \ui{Download all} and unzip into a new folder.
+\item Add the files below, then run \file{sh Allmesh} and \file{simpleFoam}.
+\end{enumerate}
+\file{system/controlDict}
+\verbatiminput{cases/pipe/controlDict}
+\file{system/fvSchemes}
+\verbatiminput{cases/pipe/fvSchemes}
+\file{system/fvSolution}
+\verbatiminput{cases/pipe/fvSolution}
+\file{constant/transportProperties}
+\verbatiminput{cases/pipe/transportProperties}
+\file{constant/turbulenceProperties}
+\verbatiminput{cases/pipe/turbulenceProperties}
+On OpenFOAM v1912 this run converged in about 90 iterations. It shows that the mesh is usable; the drag and wake have
+not been compared with reference data.
+
+\section{Checks and troubleshooting}
+The status line shows errors and warnings. Click a message in the \ui{Checks} list to go to the problem. Errors block
+the export.
+
+\begin{longtable}{@{}p{0.43\linewidth}p{0.52\linewidth}@{}}
+\toprule
+Message or symptom & What to do\\ \midrule \endhead
+Block is inverted, degenerate or not convex & Move a vertex so the four corners form a convex shape.\\
+Blocks overlap & Move or delete one of them.\\
+Blocks touch without sharing vertices & Drag one vertex onto the other, or declare a \file{mergePatchPairs} entry.\\
+Twisted loop of blocks & Redraw the loop; edge directions cannot be matched.\\
+Outer edges have no patch & Assign patches, or accept \file{unassigned}.\\
+Cyclic patches need the same number of faces & Check the neighbour setting and cell counts.\\
+Joined to a block with another thickness & Set the extrusion again on the whole shape, or separate the shapes.\\
+Every block is solid in a layer & Untick at least one block in that layer.\\
+A vertex lies below the axis & In axisymmetric mode keep $y \ge 0$.\\
+A shape will not move & Use the \ui{Select} tool (V). Large moves settle on the snap grid.\\
+Edge labels are missing & Zoom in, or select the edge.\\
+\bottomrule
+\end{longtable}
+
+\section{Verification status and limitations}
+The figures below are from openfoam.com v1912.
+
+\begin{tabularx}{\linewidth}{@{}LlL@{}}
+\toprule
+Benchmark & Result & Outcome\\ \midrule
+Lid-driven cavity, $Re=100$ (Ghia et al., 1982) & max.\ difference 0.0028 & Pass (limit 0.01)\\
+Laminar pipe, $f\,Re$ & 64.10 & Pass (64, 1\%)\\
+Laminar pipe, Nusselt number & 4.370 & Pass (4.364, 2\%)\\
+Turbulent pipe, $k$--$\varepsilon$ & $f = 0.01748$ & Pass (2.8\% low, limit 5\%)\\
+Turbulent pipe, $k$--$\omega$ SST & $f = 0.01672$ & \textbf{Fail} (7.1\% low; 6.2\% on a finer mesh)\\
+\bottomrule
+\end{tabularx}
+
+The cause of the SST difference has not been found, so validate wall friction yourself for that set-up.
+
+\begin{itemize}
+\item An earlier set of 21 mesh cases also passed on v2412. Newer features have not yet been run on v2412.
+\item Not verified: conjugate heat transfer, separated flow, and Foundation (openfoam.org) releases.
+\item Reaction kinetics and thermophysical properties are not included.
+\end{itemize}
+
+\section{Keyboard and mouse}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+V, R, Q, C, H, T, E & Select, rectangle, 4 points, circle, ring, triangle, extrude\\
+F & Fit the drawing to the window\\
+Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z & Undo; redo\\
+Ctrl+C, Ctrl+X, Ctrl+V & Copy, cut, paste\\
+Ctrl+D & Duplicate\\
+Ctrl+G; Ctrl+Shift+G & Group; ungroup\\
+Ctrl+A & Select all\\
+Delete or Backspace & Delete the selected shapes or block\\
+Esc & Cancel, clear the selection\\
+? & Help\\
+Wheel & Zoom\\
+Right or middle drag; drag empty space & Pan\\
+Right-click & Menu\\
+\bottomrule
+\end{tabularx}
+
+\section{Citing and licence}
+BlockMesh Studio is released under the MIT licence; see the \file{LICENSE} file. To cite it, use \file{CITATION.cff}:
+GhanbariPakdehi, S., \emph{BlockMesh Studio}, version 0.2.0 [software].
+\end{document}

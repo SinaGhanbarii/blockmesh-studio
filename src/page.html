@@ -78,6 +78,7 @@ aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;mi
       <canvas id="cv3" aria-label="3D view. Drag to rotate, scroll to zoom."></canvas>
       <div id="opts3">
         <label><input type="checkbox" id="o3mesh" checked> Mesh lines</label>
+        <label><input type="checkbox" id="o3walls" checked> Side walls (untick to see inside)</label>
         <label id="o3rev"><input type="checkbox" id="o3revolve"> Revolve 270°</label>
         <label id="o3thick">Depth ×<input type="range" id="o3depth" min="0" max="2" step="0.05" value="0"></label>
         <button id="o3reset">Reset view</button>
@@ -89,6 +90,8 @@ aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;mi
 </main>
 <style>
 .actions>div{flex-basis:100%}
+.layer{display:grid;grid-template-columns:14px 1fr 1fr 1fr 26px;gap:4px;align-items:center;margin:3px 0}.layer input{min-width:0;width:100%}.layer button{padding:2px}
+.card h3{margin:10px 0 2px;font-size:12px;color:var(--dim)}
 #patchkey{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:3px;align-items:flex-end}
 #patchkey button{padding:2px 8px;font-size:12px}#patchkey i{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:2px}
 .three #patchkey{display:none}
@@ -124,8 +127,8 @@ dialog pre{max-height:62vh;overflow:auto;border:1px solid var(--line);border-rad
 <table><tr><td>V R Q C H T E</td><td>Select, Rectangle, 4 points, Circle, Ring, Triangle, Extrude</td></tr><tr><td>Drag a shape</td><td>Move it (joined or grouped shapes move together)</td></tr><tr><td>Shift-click, Shift-drag</td><td>Select several shapes</td></tr><tr><td>Drag a corner dot</td><td>Reshape, or drop onto another corner to join</td></tr><tr><td>Drag a square handle</td><td>Resize (Shift keeps proportions)</td></tr><tr><td>Right-click</td><td>Menu: copy, group, rotate, mirror, patches</td></tr><tr><td>Drag empty space</td><td>Pan. Scroll to zoom, F to fit</td></tr><tr><td>Ctrl+C / V / X / D</td><td>Copy, paste, cut, duplicate</td></tr><tr><td>Ctrl+G / Ctrl+Shift+G</td><td>Group, ungroup</td></tr><tr><td>Ctrl+A, Delete, Esc</td><td>Select all, delete, cancel</td></tr><tr><td>Ctrl+Z / Ctrl+Y</td><td>Undo, redo</td></tr><tr><td>Shift while drawing</td><td>Keep the drawing tool for the next shape</td></tr></table></dialog>
 <dialog id="about"><div class="pair" style="justify-content:space-between"><b>BlockMesh Studio <span id="version"></span></b><button id="bAboutClose">Close</button></div>
 <p>A browser editor for 2D and axisymmetric multi-block meshes that writes an OpenFOAM blockMeshDict.</p>
-<p>© 2027 MohammadSina Ghanbari. MIT licence.</p>
-<p><b>Citing:</b> Ghanbari, M. (2027). <i>BlockMesh Studio</i> (version <span class="ver"></span>) [computer software].</p>
+<p>© 2027 Sina GhanbariPakdehi. MIT licence.</p>
+<p><b>Citing:</b> GhanbariPakdehi, S. (2027). <i>BlockMesh Studio</i> (version <span class="ver"></span>) [computer software].</p>
 <p class="note">This offering is not approved or endorsed by OpenCFD Limited, producer and distributor of the OpenFOAM software via www.openfoam.com, and owner of the OPENFOAM® and OpenCFD® trade marks.</p></dialog>
 <dialog id="tdlg"><div id="tabs"></div><div id="tbody"></div></dialog>
 <script>/*CORE*/</script>

@@ -164,6 +164,27 @@ with sync_playwright() as p:
     pg.click("[data-side=case]"); pg.locator("#side .issue").first.click()
     pg.click("#bHelp"); assert pg.locator("#help").is_visible(); pg.screenshot(path=shots / "help.png"); pg.click("#bHelpClose")
     pg.click("#bAbout"); assert "0.2.0" in pg.inner_text("#about") and "not approved or endorsed" in pg.inner_text("#about"); pg.click("#bAboutClose")
+    # a cube inside a ring, each with its own thickness
+    pg.click("#bNew"); pg.click("#bBlank"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
+    pg.click("[data-tool=ring]"); drag((0.5, 0.5), (1.0, 0.5)); pg.mouse.click(*screen(0.8, 0.5))
+    f = pg.get_by_label("Shape thickness"); f.fill("2"); f.press("Tab")
+    pg.click("[data-tool=rect]"); drag((0.4, 0.4), (0.6, 0.6))
+    f = pg.get_by_label("Shape thickness"); f.fill("0.2"); f.press("Tab")
+    hs = sorted(b.get("h") for b in state()["blocks"]); assert hs == [0.2, 2, 2, 2, 2], hs
+    assert "error" not in pg.inner_text("#status"), pg.inner_text("#status")
+    pg.click("text=3D view"); pg.uncheck("#o3walls"); pg.screenshot(path=shots / "thick.png"); pg.check("#o3walls"); pg.click("text=2D edit")
+    # a cube in a pipe: layers along z with the centre block solid in the middle one
+    pg.click("#bTools"); pg.click("[data-tab=body]"); pg.screenshot(path=shots / "bodyform.png"); pg.click("#bBody")
+    s = state(); assert len(s["layers"]) == 3 and [b.get("off") for b in s["blocks"]].count([1]) == 1, s["layers"]
+    assert "error" not in pg.inner_text("#status"), pg.inner_text("#status")
+    pg.screenshot(path=shots / "body2d.png")
+    pg.click("[data-tab=case]") if pg.locator("[data-tab=case]").count() else pg.click("#side >> text=Case")
+    f = pg.get_by_label("Layer 2 length"); f.fill("0.05"); f.press("Tab")
+    assert state()["layers"][1]["h"] == 0.05
+    pg.screenshot(path=shots / "bodycase.png")
+    pg.click("#bUndo")
+    pg.click("text=3D view"); pg.uncheck("#o3walls"); pg.screenshot(path=shots / "body3d.png"); pg.check("#o3walls"); pg.click("text=2D edit")
+    pg.click("#bTools"); pg.click("[data-tab=files]"); pg.click("#bTClose")
     # chemical engineering features
     for name in ["Pipe (O-grid)", "Pipe with solid wall (conjugate heat)", "Porous plug in a channel", "Channel with a baffle"]:
         pg.select_option("#examples", name)
