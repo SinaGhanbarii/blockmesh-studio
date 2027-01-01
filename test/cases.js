@@ -42,6 +42,11 @@ module.exports = (BM, EX) => {
   [m, b] = B(); BM.addTriangle(m, [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 0, y: 3 }]); out.push({ name: 'triangle tool', model: m, cells: 1200, allowFree: true });
   [m, b] = B(); b.rect(0, 0, 1, 1); BM.addCircle(m, 3, 0.5, 0.5); BM.addTriangle(m, [{ x: 0, y: 1 }, { x: 1, y: 1 }, { x: 0.5, y: 2 }]);
   out.push({ name: 'rectangle circle triangle', model: m, allowFree: true });
+  // hollow circle, and a rectangle with a hole made of four blocks
+  [m, b] = B(); BM.addRing(m, 2, 2, 1, 0.5); out.push({ name: 'ring tool', model: m, cells: 320, allowFree: true });
+  // pasted copies keep curves, grading and patches
+  [m, b] = B(); b.rect(0, 0, 1, 1); BM.addRing(m, 3, 0.5, 0.8, 0.4); BM.pasteObjects(m, BM.copyObjects(m, m.blocks.map(x => x.id)), 0, 3); BM.sync(m);
+  out.push({ name: 'copied shapes', model: m, allowFree: true });
   // guardrails
   [m, b] = B(); b.quad([0, 0], [1, 0], [0.2, 0.2], [0, 1]); out.push({ name: 'non-convex', model: m, expectError: /convex/ });
   [m, b] = B(); b.rect(0, 0, 1, 1); b.rect(0.5, 0.5, 1.5, 1.5); out.push({ name: 'overlap', model: m, expectError: /overlap/ });

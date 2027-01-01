@@ -204,6 +204,102 @@ function addCircle(m, cx, cy, r) {
   return outlineOf(quads);
 }
 
+/* Hollow circle: four curved blocks around a hole of radius r. Returns the outline and the hole edges. */
+function addRing(m, cx, cy, R, r) {
+  if (!(r > 0 && R > r)) return null;
+  const at = (rad, deg) => ({ x: +(cx + rad * Math.cos(deg * Math.PI / 180)).toPrecision(12), y: +(cy + rad * Math.sin(deg * Math.PI / 180)).toPrecision(12) });
+  const angles = [225, 315, 45, 135];
+  const id = p => addPoint(m, p.x, p.y, 1e-9 * R);
+  const inner = angles.map(a => id(at(r, a))), outer = angles.map(a => id(at(R, a)));
+  const quads = [0, 1, 2, 3].map(i => [inner[i], outer[i], outer[(i + 1) % 4], inner[(i + 1) % 4]]);
+  addShape(m, quads);
+  angles.forEach((a, i) => {
+    const j = (i + 1) % 4;
+    edgeData(m, ekey(inner[i], inner[j])).curve = { type: 'arc', pts: [at(r, a + 45)] };
+    edgeData(m, ekey(outer[i], outer[j])).curve = { type: 'arc', pts: [at(R, a + 45)] };
+  });
+  sync(m);
+  const set = (a, b, n) => setDiscretisation(m, ekey(a, b), { n, g: [[1, 1, 1]] });
+  for (let i = 0; i < 4; i++) set(inner[i], inner[(i + 1) % 4], 10);
+  set(inner[0], outer[0], 8);
+  return { outline: outlineOf(quads), hole: [0, 1, 2, 3].map(i => ekey(inner[i], inner[(i + 1) % 4])) };
+}
+
+/* ---------- moving whole objects ---------- */
+/* The object(s) holding these blocks: everything joined through shared points or grouped together. */
+function objectBlocks(m, ids) {
+  const blocks = new Set(m.blocks.filter(b => ids.includes(b.id)));
+  const points = new Set([...blocks].flatMap(b => b.v)), groups = new Set([...blocks].map(b => b.group).filter(Boolean));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const b of m.blocks) if (!blocks.has(b) && ((b.group && groups.has(b.group)) || b.v.some(v => points.has(v)))) {
+      blocks.add(b); b.v.forEach(v => points.add(v)); if (b.group) groups.add(b.group); grew = true;
+    }
+  }
+  return m.blocks.filter(b => blocks.has(b));
+}
+const blockKeys = blocks => [...new Set(blocks.flatMap(b => blockEdges(b).map(([a, c]) => ekey(a, c))))];
+/* Edges on the outside of these blocks. */
+function outlineKeys(m, ids) { return outlineOf(m.blocks.filter(b => ids.includes(b.id)).map(b => b.v)); }
+/* The points of some objects and of their curved edges, as live references. */
+function objectPoints(m, ids) {
+  const blocks = objectBlocks(m, ids);
+  const points = new Set(blocks.flatMap(b => b.v));
+  const out = m.points.filter(p => points.has(p.id));
+  blockKeys(blocks).forEach(k => { const e = m.edges[k]; if (e && e.curve) out.push(...e.curve.pts); });
+  return { ids: points, points: out };
+}
+function group(m, ids) {
+  const id = m.nextId++;
+  objectBlocks(m, ids).forEach(b => { b.group = id; });
+}
+function ungroup(m, ids) { objectBlocks(m, ids).forEach(b => { delete b.group; }); }
+function removeBlocks(m, ids) { m.blocks = m.blocks.filter(b => !ids.includes(b.id)); sync(m); }
+
+/* ---------- copy and paste ---------- */
+const deep = o => JSON.parse(JSON.stringify(o));
+function copyObjects(m, ids) {
+  const blocks = objectBlocks(m, ids);
+  if (!blocks.length) return null;
+  const used = new Set(blocks.flatMap(b => b.v)), keys = blockKeys(blocks);
+  const pick = table => Object.fromEntries(keys.filter(k => table[k] !== undefined).map(k => [k, table[k]]));
+  return deep({ blocks, points: m.points.filter(p => used.has(p.id)), edges: pick(m.edges), boundary: pick(m.boundary), baffles: pick(m.baffles),
+    patches: m.patches, zones: m.zones });
+}
+/* Add a copy shifted by (dx, dy). It is not joined to anything. Returns the new block ids. */
+function pasteObjects(m, clip, dx, dy) {
+  const c = deep(clip), point = new Map(), groups = new Map();
+  const shift = p => { p.x = +(p.x + dx).toPrecision(12); p.y = +(p.y + dy).toPrecision(12); };
+  // new ids in the old order, so the direction of every edge (and its grading) is kept
+  c.points.slice().sort((a, b) => a.id - b.id).forEach(p => { point.set(p.id, m.nextId); p.id = m.nextId++; shift(p); m.points.push(p); });
+  const key = k => { const [a, b] = ends(k); return ekey(point.get(a), point.get(b)); };
+  for (const [k, e] of Object.entries(c.edges)) { if (e.curve) e.curve.pts.forEach(shift); e.t = m.stamp++; m.edges[key(k)] = e; }
+  const added = c.blocks.map(b => {
+    if (b.group) { if (!groups.has(b.group)) groups.set(b.group, m.nextId++); b.group = groups.get(b.group); }
+    b.id = m.nextId++; b.v = b.v.map(v => point.get(v)); m.blocks.push(b);
+    if (b.zone && !m.zones[b.zone]) m.zones[b.zone] = c.zones[b.zone];
+    return b.id;
+  });
+  for (const [k, name] of Object.entries(c.boundary)) {
+    m.boundary[key(k)] = name;
+    if (!m.patches.some(p => p.name === name)) m.patches.push(c.patches.find(p => p.name === name));
+  }
+  for (const [k, name] of Object.entries(c.baffles)) m.baffles[key(k)] = name;
+  sync(m);
+  return added;
+}
+
+/* Join the corners of an object to any other corners it has been dropped on. */
+function weld(m, ids) {
+  let joined = 0;
+  for (const id of ids) {
+    const p = m.points.find(q => q.id === id);
+    const o = p && m.points.find(q => !ids.has(q.id) && Math.hypot(q.x - p.x, q.y - p.y) < 1e-9);
+    if (o && mergePoints(m, id, o.id)) joined++;
+  }
+  return joined;
+}
+
 /* Triangle as three blocks meeting at the centroid. */
 function addTriangle(m, corners) {
   const [A, B, C] = corners;
@@ -684,7 +780,7 @@ function blockGrid(m, bl, cap) {
   return rows;
 }
 
-const api = { addCircle, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
+const api = { addCircle, addRing, objectBlocks, outlineKeys, objectPoints, group, ungroup, removeBlocks, copyObjects, pasteObjects, weld, addTriangle, centre, patchList, vec, num, firstCell, wallGrading, wallEnds, blockGrid, edgeDivisions, edgeLength, PATCH_TYPES, BOUNDARY_TYPES, SIDE_TYPES, newModel, ekey, ends, pmap, blockEdges, chains, sync,
   setDiscretisation, edgeData, edgeUse, addPoint, addBlock, removeBlock, mergePoints, orient, circle,
   samples, inside, segDist, sidePatches, renamePatch, validate, exportDict, load, divisions, flipGrading, clone };
 if (typeof module !== 'undefined') module.exports = api; else root.BM = api;

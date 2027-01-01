@@ -26,6 +26,7 @@ with sync_playwright() as p:
     def drag(a, c):
         pg.mouse.move(*screen(*a)); pg.mouse.down(); pg.mouse.move(*screen(*c), steps=5); pg.mouse.up()
     pg.click("[data-tool=rect]"); drag((0, 0), (0.5, 0.5))
+    assert pg.locator("[data-tool=select]").get_attribute("class") == "on", "did not return to Select"
     pg.click("[data-tool=extrude]"); drag((0.5, 0.25), (1.0, 0.25))
     state = lambda: pg.evaluate("JSON.parse(localStorage.getItem('blockmesh-studio-project'))")
     s = state(); assert len(s["blocks"]) == 2 and len(s["points"]) == 6, s
@@ -80,12 +81,65 @@ with sync_playwright() as p:
     pg.click("#bNew"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
     pg.click("[data-tool=circle]"); drag((0.3, 0.5), (0.55, 0.5))
     assert len(state()["blocks"]) == 5, state()["blocks"]
+    pg.click("text=Select outline edges (for patches)")
     pg.get_by_label("Patch", exact=True).select_option(label="New patch…")
     assert len(state()["boundary"]) == 4
     pg.click("[data-tool=triangle]")
     for c in [(0.7, 0.2), (1.0, 0.2), (0.85, 0.6)]: pg.mouse.click(*screen(*c))
     assert len(state()["blocks"]) == 8 and "error" not in pg.inner_text("#status"), pg.inner_text("#status")
     pg.click("[data-tool=select]"); pg.screenshot(path=shots / "shapes.png")
+    # hollow circle, then drag whole objects
+    pg.click("#bNew"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
+    pg.click("[data-tool=ring]"); drag((0.3, 0.5), (0.55, 0.5)); pg.mouse.click(*screen(0.4, 0.5))
+    assert len(state()["blocks"]) == 4, state()["blocks"]
+    pg.click("[data-tool=rect]"); drag((0.7, 0.4), (0.9, 0.6))
+    xy = lambda: sorted((round(q["x"], 4), round(q["y"], 4)) for q in state()["points"])
+    arcs = lambda: sorted((round(e["curve"]["pts"][0]["x"], 4), round(e["curve"]["pts"][0]["y"], 4)) for e in state()["edges"].values() if e["curve"])
+    p0, a0 = xy(), arcs()
+    pg.click("[data-tool=select]"); drag((0.3, 0.7), (0.3, 0.8))       # drag the ring by one of its blocks
+    moved = lambda l: [(x, round(y + 0.1, 4)) for x, y in l if x < 0.6]
+    assert [q for q in xy() if q[0] < 0.6] == sorted(moved(p0)), (p0, xy())
+    assert arcs() == sorted(moved(a0)), (a0, arcs())
+    assert [q for q in xy() if q[0] > 0.6] == [q for q in p0 if q[0] > 0.6], "other object moved"
+    pg.click("#bUndo"); assert xy() == p0 and arcs() == a0
+    pg.mouse.click(*screen(0.8, 0.5)); assert xy() == p0, "a click must not move"
+    # dropping one square against another joins them
+    pg.click("[data-tool=rect]"); drag((0.7, 0.1), (0.9, 0.3))
+    n = len(state()["points"]); pg.click("[data-tool=select]"); drag((0.8, 0.2), (0.8, 0.3))
+    assert len(state()["points"]) == n - 2, (n, len(state()["points"]))
+    pg.screenshot(path=shots / "move.png")
+    # copy, paste, duplicate, group, ungroup, as a new user would: draw, then drag at once
+    pg.click("#bNew"); pg.fill("#snap", "0.05"); pg.press("#snap", "Tab")
+    pg.click("[data-tool=circle]"); drag((0.2, 0.5), (0.35, 0.5))
+    p0 = xy(); drag((0.2, 0.5), (0.2, 0.6))
+    assert len(state()["blocks"]) == 5 and xy() == sorted((x, round(y + 0.1, 4)) for x, y in p0), "circle did not move"
+    pg.keyboard.press("Control+c"); pg.mouse.move(*screen(0.8, 0.6)); pg.keyboard.press("Control+v")
+    assert len(state()["blocks"]) == 10 and len(state()["points"]) == 16 and "error" not in pg.inner_text("#status"), pg.inner_text("#status")
+    p1 = xy(); drag((0.2, 0.6), (0.2, 0.5))
+    assert [q for q in xy() if q[0] > 0.5] == [q for q in p1 if q[0] > 0.5], "ungrouped copy moved"
+    pg.keyboard.press("Control+a"); pg.keyboard.press("Control+g")
+    assert len({b.get("group") for b in state()["blocks"]}) == 1 and state()["blocks"][0].get("group")
+    p2 = xy(); drag((0.2, 0.5), (0.2, 0.4))
+    assert xy() == sorted((x, round(y - 0.1, 4)) for x, y in p2), "group did not move together"
+    pg.keyboard.press("Control+Shift+g"); assert not any(b.get("group") for b in state()["blocks"])
+    pg.keyboard.press("Escape")
+    p3 = xy(); drag((0.2, 0.4), (0.2, 0.5))
+    assert [q for q in xy() if q[0] > 0.5] == [q for q in p3 if q[0] > 0.5], "still moving together after ungroup"
+    pg.mouse.click(*screen(0.2, 0.5)); pg.click("button:has-text('Duplicate')")
+    assert len(state()["blocks"]) == 15 and "error" not in pg.inner_text("#status"), pg.inner_text("#status")
+    pg.keyboard.press("Delete"); assert len(state()["blocks"]) == 10
+    # Shift-drag boxes several shapes; dragging a rim moves the whole shape
+    pg.keyboard.press("Escape"); pg.keyboard.down("Shift"); drag((-0.05, 0.9), (1.1, 0.1)); pg.keyboard.up("Shift")
+    assert "10 block(s)" in pg.inner_text("#side"), pg.inner_text("#side")[:200]
+    pg.keyboard.press("Escape"); p4 = xy(); drag((0.05, 0.5), (0.05, 0.6))
+    assert len(state()["blocks"]) == 10 and xy() != p4, "dragging the rim did not move"
+    pg.screenshot(path=shots / "group.png")
+    # a coarse snap must not stop a shape from moving, and near corners still join
+    pg.click("#bNew"); pg.fill("#snap", "1"); pg.press("#snap", "Tab")
+    pg.click("[data-tool=rect]"); drag((0, 0), (1, 1))
+    p5 = xy(); drag((0.5, 0.5), (0.62, 0.5))
+    assert xy() != p5 and abs(xy()[0][0] - 0.12) < 0.01, ("coarse snap blocked the move", xy())
+    drag((0.5, 0.5), (0.385, 0.5)); assert abs(xy()[0][0]) < 1e-9, ("did not settle on the grid", xy())
     # chemical engineering features
     for name in ["Pipe (O-grid)", "Pipe with solid wall (conjugate heat)", "Porous plug in a channel", "Channel with a baffle"]:
         pg.select_option("#examples", name)

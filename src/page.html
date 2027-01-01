@@ -57,6 +57,7 @@ aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;mi
       <button data-tool="rect" title="R">Rectangle</button>
       <button data-tool="quad" title="Q">Four points</button>
       <button data-tool="circle" title="C">Circle</button>
+      <button data-tool="ring" title="H (hollow circle)">Ring</button>
       <button data-tool="triangle" title="T">Triangle</button>
       <button data-tool="extrude" title="E">Extrude edge</button>
       <span class="sp"></span>
@@ -78,6 +79,7 @@ aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;mi
   <aside id="side"></aside>
 </main>
 <style>
+.actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .card{padding:10px 12px;border-bottom:1px solid var(--line)}
 .card h2{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 8px}
 .row{display:grid;grid-template-columns:92px minmax(0,1fr);gap:6px;align-items:center;margin:5px 0}

@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const cv = $('cv'), g = cv.getContext('2d');
 const KEY = 'blockmesh-studio-project';
 let m, tool = 'select', sel = null, view = { x: 0.5, y: 0.5, s: 300 };
-let undo = [], redo = [], drag = null, pending = [], mouse = null, report = { errors: [], warnings: [] };
+let undo = [], redo = [], drag = null, pending = [], ringStart = null, mouse = null, clip = null, hover = false, report = { errors: [], warnings: [] };
 
 const view3d = BMView3D($('cv3'), () => m, () => !report.errors.length);
 
@@ -21,6 +21,7 @@ function commit(fn) {
 function cleanSelection() {
   if (!sel) return;
   if (sel.type === 'block' && !m.blocks.some(b => b.id === sel.id)) sel = null;
+  else if (sel.type === 'objects') { sel.ids = sel.ids.filter(id => m.blocks.some(b => b.id === id)); if (!sel.ids.length) sel = null; }
   else if (sel.type === 'point' && !m.points.some(p => p.id === sel.id)) sel = null;
   else if (sel.type === 'edge') { sel.keys = sel.keys.filter(k => m.edges[k]); if (!sel.keys.length) sel = null; }
 }
@@ -35,11 +36,11 @@ function refresh() {
 }
 function replace(model, keepHistory) {
   if (keepHistory && m) remember(snapshot());
-  m = model; sel = null; pending = []; fit(); refresh();
+  m = model; sel = null; pending = []; ringStart = null; fit(); refresh();
 }
 function step(from, to) {
   if (!from.length) return;
-  to.push(snapshot()); m = JSON.parse(from.pop()); pending = []; refresh();
+  to.push(snapshot()); m = JSON.parse(from.pop()); pending = []; ringStart = null; refresh();
 }
 
 /* ---------- view ---------- */
@@ -115,7 +116,7 @@ function draw() {
     BM.blockEdges(b).forEach(([a, c], i) => path(BM.samples(m, a, c, 48), i === 0));
     g.closePath();
     g.fillStyle = b.zone ? zoneColour(b.zone, 0.28) : C.block; g.fill();
-    if (sel && sel.type === 'block' && sel.id === b.id) { g.fillStyle = C.block; g.fill(); g.fill(); }
+    if (sel && ((sel.type === 'block' && sel.id === b.id) || (sel.type === 'objects' && sel.ids.includes(b.id)))) { g.fillStyle = C.block; g.fill(); g.fill(); }
     if (bad.has(b.id)) { g.strokeStyle = C.bad; g.lineWidth = 5; g.stroke(); }
     if ($('showMesh').checked && !bad.has(b.id)) { g.strokeStyle = C.mesh; g.lineWidth = 0.6; meshLines(b); }
   });
@@ -139,6 +140,9 @@ function draw() {
     const c = toScreen(BM.centre(m, b, BM.pmap(m)));
     g.fillStyle = C.acc; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.fillText('B' + i + (b.zone ? ' · ' + b.zone : ''), c.x, c.y + 4); g.textAlign = 'left';
   });
+  if (sel && sel.type === 'objects') for (const k of BM.outlineKeys(m, sel.ids)) {
+    const [a, b] = BM.ends(k); g.beginPath(); path(BM.samples(m, a, b, 64), true); g.strokeStyle = C.sel; g.lineWidth = 3; g.stroke();
+  }
   const dot = (p, r, col) => { const s = toScreen(p); g.beginPath(); g.arc(s.x, s.y, r, 0, 7); g.fillStyle = col; g.fill(); };
   for (const p of m.points) dot(p, sel && sel.type === 'point' && sel.id === p.id ? 7 : 4, sel && sel.type === 'point' && sel.id === p.id ? C.sel : C.ink);
   if (selKeys.size === 1) { // arrow: direction in which this edge's grading is measured
@@ -152,17 +156,23 @@ function draw() {
 
   // drawing previews
   g.strokeStyle = C.sel; g.lineWidth = 2; g.setLineDash([5, 4]);
+  if (drag && drag.type === 'box') { const p = toScreen(drag.a), q = toScreen(drag.b); g.strokeRect(p.x, p.y, q.x - p.x, q.y - p.y); }
   if (drag && drag.type === 'rect') { g.beginPath(); path([drag.a, { x: drag.b.x, y: drag.a.y }, drag.b, { x: drag.a.x, y: drag.b.y }, drag.a], true); g.stroke(); }
   if (drag && drag.type === 'circle' && drag.r > 0) { const c = toScreen(drag.a); g.beginPath(); g.arc(c.x, c.y, drag.r * view.s, 0, 2 * Math.PI); g.stroke(); }
+  if (tool === 'ring' && ringStart) {
+    const c = toScreen(ringStart.c), r = mouse ? radiusTo(ringStart.c, mouse) : 0;
+    for (const rad of [ringStart.R, r < ringStart.R ? r : 0]) if (rad > 0) { g.beginPath(); g.arc(c.x, c.y, rad * view.s, 0, 2 * Math.PI); g.stroke(); }
+  }
   if (drag && drag.type === 'extrude') { g.beginPath(); path(extrudeCorners(drag), true); g.closePath(); g.stroke(); }
   if (pending.length) { g.beginPath(); path(pending.concat(mouse ? [snapped(mouse)] : []), true); g.stroke(); }
   g.setLineDash([]);
   pending.forEach(p => dot(p, 4, C.sel));
   const hints = {
-    select: 'Click a vertex, edge or block. Shift-click adds edges. Drag vertices to move them, or onto another vertex to weld. Drag empty space to pan, scroll to zoom.',
+    select: 'Drag a shape to move it. Shift-click adds shapes, Shift-drag on empty space boxes them. Drag a corner to reshape. Drag empty space to pan.',
     rect: 'Drag from one corner to the opposite corner. Corners snap to existing vertices, which links blocks.',
     quad: `Click four corners in order (${pending.length}/4). Esc cancels.`,
     circle: `Drag from the centre outwards.${drag && drag.type === 'circle' ? ' Radius ' + drag.r : ''}`,
+    ring: ringStart ? 'Now click inside the circle to set the hole size. Esc cancels.' : `Drag from the centre to set the outer radius.${drag && drag.ring ? ' Radius ' + drag.r : ''}`,
     triangle: `Click three corners (${pending.length}/3). Esc cancels.`,
     extrude: 'Drag an outer edge outwards to grow a neighbouring block.'
   };
@@ -202,6 +212,85 @@ function makeBlock(corners) {
     if (b) sel = { type: 'block', id: b.id };
   });
 }
+/* Drag a whole object. It follows the mouse however coarse the snap is: the offset settles on a snap step
+   only when close to one, and a corner that comes near another corner jumps onto it. */
+function moveObject(d, s) {
+  if (!d.moved && Math.hypot(s.x - d.s.x, s.y - d.s.y) <= 3) return;
+  if (!d.start) {
+    const part = BM.objectPoints(m, d.ids);
+    d.pointIds = part.ids; d.points = part.points; d.start = d.points.map(p => ({ x: p.x, y: p.y }));
+  }
+  d.moved = true;
+  const step = parseFloat($('snap').value), fine = 10 ** Math.floor(Math.log10(4 / view.s));
+  // prefer a whole number of snap steps (a circle keeps its alignment), then a first corner on the grid
+  // (a shape that went off the grid can come back), else follow the mouse
+  const settle = (from, v) => {
+    if (step > 0) for (const near of [Math.round(v / step) * step, Math.round((from + v) / step) * step - from])
+      if (Math.abs(near - v) * view.s <= 8) return near;
+    return Math.round(v / fine) * fine;
+  };
+  let dx = settle(d.start[0].x, mouse.x - d.from.x), dy = settle(d.start[0].y, mouse.y - d.from.y);
+  let best = 10 / view.s, magnet = null;
+  const still = m.points.filter(q => !d.pointIds.has(q.id));
+  d.points.forEach((p, i) => {
+    if (p.id === undefined) return; // curve points are not corners
+    for (const q of still) {
+      const gap = Math.hypot(d.start[i].x + dx - q.x, d.start[i].y + dy - q.y);
+      if (gap < best) { best = gap; magnet = { x: q.x - d.start[i].x, y: q.y - d.start[i].y }; }
+    }
+  });
+  if (magnet) { dx = magnet.x; dy = magnet.y; }
+  if (m.mode === 'axi') dy = Math.max(dy, -Math.min(...d.start.map(p => p.y))); // never below the axis
+  d.points.forEach((p, i) => { p.x = +(d.start[i].x + dx).toPrecision(12); p.y = +(d.start[i].y + dy).toPrecision(12); });
+  report = BM.validate(m);
+}
+/* After drawing one shape, go back to Select so that it can be dragged straight away. */
+function drawn(keepTool) { if (!keepTool) setTool('select'); }
+
+/* ---------- whole-object actions ---------- */
+const selectedBlocks = () => !sel ? [] : sel.type === 'objects' ? sel.ids : sel.type === 'block' ? [sel.id] : [];
+function toggleObject(id) {
+  const part = BM.objectBlocks(m, [id]).map(b => b.id);
+  const now = selectedBlocks().length ? BM.objectBlocks(m, selectedBlocks()).map(b => b.id) : [];
+  const ids = now.includes(id) ? now.filter(i => !part.includes(i)) : now.concat(part);
+  sel = ids.length ? { type: 'objects', ids } : null;
+}
+function copySelection() {
+  if (!selectedBlocks().length) return false;
+  clip = BM.copyObjects(m, selectedBlocks()); refresh(); return true;
+}
+/* Paste at the given place, or else to the right of the whole drawing, where it overlaps nothing. */
+function paste(at) {
+  if (!clip) return;
+  const box = pts => ({ x0: Math.min(...pts.map(p => p.x)), x1: Math.max(...pts.map(p => p.x)), y0: Math.min(...pts.map(p => p.y)), y1: Math.max(...pts.map(p => p.y)) });
+  const own = box(clip.points.concat(...Object.values(clip.edges).map(e => e.curve ? e.curve.pts : [])));
+  const s = parseFloat($('snap').value), round = v => s > 0 ? Math.round(v / s) * s : v, gap = s > 0 ? s : 0.1 * (own.x1 - own.x0);
+  let dx, dy = 0;
+  if (at) { dx = round(at.x - (own.x0 + own.x1) / 2); dy = round(at.y - (own.y0 + own.y1) / 2); }
+  else {
+    const all = m.points.length ? box(m.points.concat(...Object.values(m.edges).map(e => e.curve ? e.curve.pts : []))) : own;
+    dx = (s > 0 ? Math.ceil((all.x1 - own.x0 + gap) / s - 1e-9) * s : all.x1 - own.x0 + gap);
+  }
+  if (m.mode === 'axi') dy = Math.max(dy, -own.y0);
+  commit(() => { sel = { type: 'objects', ids: BM.pasteObjects(m, clip, +dx.toPrecision(12), +dy.toPrecision(12)) }; });
+}
+function duplicate() {
+  if (!selectedBlocks().length) return;
+  copySelection(); paste(null);
+}
+const groupSelection = () => { if (selectedBlocks().length) commit(() => BM.group(m, selectedBlocks())); };
+const ungroupSelection = () => { if (selectedBlocks().length) commit(() => BM.ungroup(m, selectedBlocks())); };
+function deleteSelection() {
+  if (sel && sel.type === 'block') commit(() => { BM.removeBlock(m, sel.id); });
+  else if (sel && sel.type === 'objects') commit(() => { BM.removeBlocks(m, sel.ids); });
+}
+function objectButtons() {
+  const button = (text, title, onclick, disabled) => el('button', { title, onclick, disabled: disabled || null }, text);
+  const grouped = BM.objectBlocks(m, selectedBlocks()).some(b => b.group);
+  return el('div', { className: 'actions' },
+    button('Copy', 'Ctrl+C', copySelection), button('Paste', 'Ctrl+V', () => paste(null), !clip), button('Duplicate', 'Ctrl+D', duplicate),
+    button('Group', 'Ctrl+G', groupSelection), button('Ungroup', 'Ctrl+Shift+G', ungroupSelection, !grouped));
+}
 function radiusTo(c, w) {
   const d = Math.hypot(w.x - c.x, w.y - c.y), s = parseFloat($('snap').value);
   return s > 0 ? +(Math.round(d / s) * s).toPrecision(12) : d;
@@ -209,7 +298,11 @@ function radiusTo(c, w) {
 /* Add a multi-block shape and leave its outline selected, ready for a patch. */
 function makeShape(add, failure) {
   let keys = null;
-  commit(() => { keys = add(); if (keys) sel = { type: 'edge', keys }; });
+  commit(() => {
+    const before = m.blocks.length;
+    keys = add();
+    if (keys) sel = { type: 'objects', ids: m.blocks.slice(before).map(b => b.id) };
+  });
   if (keys) $('side').scrollTop = 0; // show the patch chooser
   if (!keys && failure) alertLine(failure);
 }
@@ -219,15 +312,23 @@ cv.addEventListener('pointerdown', e => {
   if (e.button === 1 || e.button === 2) { drag = { type: 'pan', s, v: { ...view } }; return; }
   if (tool === 'rect') { const a = snapped(w); drag = { type: 'rect', a, b: a }; }
   else if (tool === 'circle') { const a = snapped(w); drag = { type: 'circle', a, r: 0 }; }
+  else if (tool === 'ring') {
+    if (!ringStart) { const a = snapped(w); drag = { type: 'circle', ring: true, a, r: 0 }; }
+    else {
+      const { c, R } = ringStart, r = radiusTo(c, w);
+      if (!(r > 0 && r < R)) alertLine('Click inside the circle, away from its centre, to set the hole size.');
+      else { ringStart = null; makeShape(() => BM.addRing(m, c.x, c.y, R, r)); drawn(e.shiftKey); }
+    }
+  }
   else if (tool === 'triangle') {
     const p = snapped(w);
     if (!pending.some(q => q.x === p.x && q.y === p.y)) pending.push(p);
-    if (pending.length === 3) { const c = pending; pending = []; makeShape(() => BM.addTriangle(m, c), 'Those three points are in a line.'); }
+    if (pending.length === 3) { const c = pending; pending = []; makeShape(() => BM.addTriangle(m, c), 'Those three points are in a line.'); drawn(e.shiftKey); }
   }
   else if (tool === 'quad') {
     const p = snapped(w);
     if (!pending.some(q => q.x === p.x && q.y === p.y)) pending.push(p);
-    if (pending.length === 4) { const c = pending; pending = []; makeBlock(c); }
+    if (pending.length === 4) { const c = pending; pending = []; makeBlock(c); drawn(e.shiftKey); }
   } else if (tool === 'extrude') {
     const h = pick(s);
     if (h && h.type === 'edge') {
@@ -236,17 +337,22 @@ cv.addEventListener('pointerdown', e => {
     }
   } else {
     const h = pick(s);
-    if (!h) { sel = null; drag = { type: 'pan', s, v: { ...view } }; refresh(); return; }
-    if (h.type === 'control') drag = { type: 'control', key: h.key, i: h.i, before: snapshot() };
-    else if (h.type === 'edge') {
-      if (e.shiftKey && sel && sel.type === 'edge')
-        sel = { type: 'edge', keys: sel.keys.includes(h.key) ? sel.keys.filter(k => k !== h.key) : sel.keys.concat(h.key) };
-      else sel = { type: 'edge', keys: [h.key] };
-      refresh();
-    } else {
-      sel = { type: h.type, id: h.id };
-      if (h.type === 'point') drag = { type: 'point', id: h.id, s, before: snapshot(), moved: false };
-      refresh();
+    if (!h) {
+      if (e.shiftKey) drag = { type: 'box', a: w, b: w };
+      else { sel = null; drag = { type: 'pan', s, v: { ...view } }; refresh(); return; }
+    } else if (h.type === 'control') drag = { type: 'control', key: h.key, i: h.i, before: snapshot() };
+    else if (h.type === 'point') {
+      sel = { type: 'point', id: h.id }; drag = { type: 'point', id: h.id, s, before: snapshot(), moved: false }; refresh();
+    } else if (h.type === 'edge' && e.shiftKey && sel && sel.type === 'edge') {
+      sel = { type: 'edge', keys: sel.keys.includes(h.key) ? sel.keys.filter(k => k !== h.key) : sel.keys.concat(h.key) }; refresh();
+    } else if (h.type === 'block' && e.shiftKey) { toggleObject(h.id); refresh(); }
+    else {
+      const id = h.type === 'block' ? h.id : BM.edgeUse(m).get(h.key)[0].block.id;
+      const inSelection = sel && sel.type === 'objects' && sel.ids.includes(id);
+      // what to select if this turns out to be a click rather than a drag
+      const click = h.type === 'block' ? { type: 'block', id } : { type: 'edge', keys: [h.key] };
+      drag = { type: 'object', ids: inSelection ? sel.ids.slice() : [id], s, from: w, before: snapshot(), moved: false, click };
+      if (!inSelection) { sel = click; refresh(); }
     }
   }
   draw();
@@ -258,6 +364,8 @@ cv.addEventListener('pointermove', e => {
     else if (drag.type === 'rect') drag.b = snapped(mouse);
     else if (drag.type === 'circle') drag.r = radiusTo(drag.a, mouse);
     else if (drag.type === 'extrude') drag.to = mouse;
+    else if (drag.type === 'object') moveObject(drag, s);
+    else if (drag.type === 'box') drag.b = mouse;
     else if (drag.type === 'point') {
       if (drag.moved || Math.hypot(s.x - drag.s.x, s.y - drag.s.y) > 3) {
         drag.moved = true;
@@ -266,21 +374,37 @@ cv.addEventListener('pointermove', e => {
       }
     } else if (drag.type === 'control') { const q = snapped(mouse); m.edges[drag.key].curve.pts[drag.i] = q; report = BM.validate(m); }
   }
+  if (!drag) hover = tool === 'select' ? pick(s) : null;
+  cv.style.cursor = drag && drag.type === 'object' ? 'move' : tool !== 'select' ? 'crosshair' : !hover ? 'default' : hover.type === 'block' || hover.type === 'edge' ? 'move' : 'pointer';
   draw();
 });
-cv.addEventListener('pointerup', () => {
+cv.addEventListener('pointerup', e => {
+  const keepTool = e.shiftKey;
   const d = drag; drag = null;
   if (!d) return;
-  if (d.type === 'rect') {
-    if (d.a.x !== d.b.x && d.a.y !== d.b.y) makeBlock([d.a, { x: d.b.x, y: d.a.y }, d.b, { x: d.a.x, y: d.b.y }]);
+  if (d.type === 'object') {
+    if (!d.moved) { sel = d.click; refresh(); }
+    else if (snapshot() !== d.before) { BM.weld(m, d.pointIds); BM.sync(m); remember(d.before); refresh(); }
+  } else if (d.type === 'box') {
+    const x = [d.a.x, d.b.x].sort((p, q) => p - q), y = [d.a.y, d.b.y].sort((p, q) => p - q), P = BM.pmap(m);
+    const hit = m.blocks.filter(b => { const c = BM.centre(m, b, P); return c.x >= x[0] && c.x <= x[1] && c.y >= y[0] && c.y <= y[1]; }).map(b => b.id);
+    const ids = BM.objectBlocks(m, hit).map(b => b.id);
+    sel = ids.length ? { type: 'objects', ids } : null; refresh();
+  } else if (d.type === 'circle' && d.ring) {
+    if (d.r > 0) {
+      if (m.mode === 'axi' && d.a.y - d.r <= 0) alertLine('In axisymmetric mode the circle must stay above the axis.');
+      else ringStart = { c: d.a, R: d.r };
+    }
+  } else if (d.type === 'rect') {
+    if (d.a.x !== d.b.x && d.a.y !== d.b.y) { makeBlock([d.a, { x: d.b.x, y: d.a.y }, d.b, { x: d.a.x, y: d.b.y }]); drawn(keepTool); }
   } else if (d.type === 'circle') {
     if (d.r > 0) {
       if (m.mode === 'axi' && d.a.y - d.r <= 0) alertLine('In axisymmetric mode the circle must stay above the axis.');
-      else makeShape(() => BM.addCircle(m, d.a.x, d.a.y, d.r));
+      else { makeShape(() => BM.addCircle(m, d.a.x, d.a.y, d.r)); drawn(keepTool); }
     }
   } else if (d.type === 'extrude') {
     const c = extrudeCorners(d);
-    if (Math.hypot(c[1].x - c[0].x, c[1].y - c[0].y) > 0) makeBlock(c);
+    if (Math.hypot(c[1].x - c[0].x, c[1].y - c[0].y) > 0) { makeBlock(c); drawn(keepTool); }
   } else if (d.type === 'point' && d.moved) {
     const p = m.points.find(q => q.id === d.id);
     const o = m.points.find(q => q.id !== d.id && Math.hypot(q.x - p.x, q.y - p.y) < 1e-9);
@@ -327,7 +451,11 @@ function newPatch() {
 }
 
 function selectionCard() {
-  if (!sel) return card('Selection', el('p', { className: 'note' }, 'Nothing selected.'));
+  if (!sel) return card('Selection', el('p', { className: 'note' }, 'Nothing selected. Click a shape, or drag it to move it.'),
+    clip && el('div', { className: 'actions' }, el('button', { title: 'Ctrl+V', onclick: () => paste(null) }, 'Paste')));
+  if (sel.type === 'objects') return card('Selected shapes', el('p', { className: 'note' }, `${sel.ids.length} block(s). Drag to move.`), objectButtons(),
+    el('div', { className: 'actions' }, el('button', { onclick: () => { sel = { type: 'edge', keys: BM.outlineKeys(m, sel.ids) }; refresh(); } }, 'Select outline edges (for patches)'),
+      el('button', { onclick: deleteSelection }, 'Delete')));
   if (sel.type === 'point') {
     const p = m.points.find(q => q.id === sel.id);
     return card('Vertex', row('x', numberInput(p.x, v => { p.x = v; })), row(yName(), numberInput(p.y, v => { p.y = v; })),
@@ -346,7 +474,8 @@ function selectionCard() {
         const z = v === '\u0000new' ? newZone() : v;
         if (z) b.zone = z; else delete b.zone;
       }))),
-      el('button', { onclick: () => commit(() => { BM.removeBlock(m, b.id); }) }, 'Delete block'));
+      el('button', { onclick: () => commit(() => { BM.removeBlock(m, b.id); }) }, 'Delete block'),
+      objectButtons());
   }
   const use = BM.edgeUse(m), keys = sel.keys, k = keys[0], e = m.edges[k];
   const outer = keys.filter(x => use.get(x).length === 1);
@@ -587,7 +716,7 @@ $('bClose').onclick = () => $('dlg').close();
 
 /* ---------- toolbar and keys ---------- */
 function setTool(t) {
-  tool = t; pending = []; drag = null;
+  tool = t; pending = []; ringStart = null; drag = null;
   document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   draw();
 }
@@ -601,11 +730,17 @@ addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); }
   else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); step(redo, undo); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'c') { if (!String(getSelection()) && copySelection()) e.preventDefault(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'v') { if (clip) { e.preventDefault(); paste(cv.matches(':hover') ? mouse : null); } }
+  else if ((e.ctrlKey || e.metaKey) && k === 'x') { if (copySelection()) { e.preventDefault(); const ids = BM.objectBlocks(m, selectedBlocks()).map(b => b.id); commit(() => BM.removeBlocks(m, ids)); } }
+  else if ((e.ctrlKey || e.metaKey) && k === 'd') { if (selectedBlocks().length) { e.preventDefault(); duplicate(); } }
+  else if ((e.ctrlKey || e.metaKey) && k === 'g') { e.preventDefault(); if (e.shiftKey) ungroupSelection(); else groupSelection(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); if (m.blocks.length) { sel = { type: 'objects', ids: m.blocks.map(b => b.id) }; refresh(); } }
   else if (e.ctrlKey || e.metaKey) return;
-  else if (k === 'v') setTool('select'); else if (k === 'r') setTool('rect'); else if (k === 'q') setTool('quad'); else if (k === 'e') setTool('extrude'); else if (k === 'c') setTool('circle'); else if (k === 't') setTool('triangle');
+  else if (k === 'v') setTool('select'); else if (k === 'r') setTool('rect'); else if (k === 'q') setTool('quad'); else if (k === 'e') setTool('extrude'); else if (k === 'c') setTool('circle'); else if (k === 't') setTool('triangle'); else if (k === 'h') setTool('ring');
   else if (k === 'f') { fit(); draw(); }
-  else if (k === 'escape') { pending = []; drag = null; sel = null; refresh(); }
-  else if ((k === 'delete' || k === 'backspace') && sel && sel.type === 'block') { e.preventDefault(); commit(() => { BM.removeBlock(m, sel.id); }); }
+  else if (k === 'escape') { pending = []; ringStart = null; drag = null; sel = null; refresh(); }
+  else if ((k === 'delete' || k === 'backspace') && sel && (sel.type === 'block' || sel.type === 'objects')) { e.preventDefault(); deleteSelection(); }
 });
 new ResizeObserver(() => { if (m) draw(); }).observe($('wrap'));
 
