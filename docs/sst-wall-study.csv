@@ -1,0 +1,25 @@
+model,Re,change,radial_cells,yplus_measured,f,f_petukhov,error_percent
+kOmega,100000,,48,0.100,0.01816,0.01799,+0.9
+kOmega,100000,,45,0.199,0.01792,0.01799,-0.4
+kOmega,100000,,36,0.969,0.01691,0.01799,-6.0
+kOmegaSST,20000,,41,0.101,0.02656,0.02615,+1.6
+kOmegaSST,20000,,38,0.200,0.02617,0.02615,+0.1
+kOmegaSST,20000,,29,0.966,0.02447,0.02615,-6.4
+kOmegaSST,100000,,59,0.020,0.01822,0.01799,+1.3
+kOmegaSST,100000,,54,0.050,0.01816,0.01799,+1.0
+kOmegaSST,100000,,48,0.100,0.01802,0.01799,+0.1
+kOmegaSST,100000,finer radial mesh,89,0.100,0.01814,0.01799,+0.8
+kOmegaSST,100000,"fixed omega at wall, y+ 0.2",45,0.199,0.01782,0.01799,-1.0
+kOmegaSST,100000,,40,0.489,0.01724,0.01799,-4.2
+kOmegaSST,100000,nutUSpaldingWallFunction,36,0.963,0.01670,0.01799,-7.2
+kOmegaSST,100000,"y+ 1, reference",36,0.963,0.01670,0.01799,-7.2
+kOmegaSST,100000,nutkWallFunction,36,0.963,0.01670,0.01799,-7.2
+kOmegaSST,100000,kLowReWallFunction for k,36,0.963,0.01670,0.01799,-7.2
+kOmegaSST,100000,zeroGradient for k,36,0.963,0.01670,0.01799,-7.2
+kOmegaSST,100000,second-order k and omega schemes,36,0.963,0.01671,0.01799,-7.1
+kOmegaSST,100000,"fixed omega at wall, y+ 1",36,0.969,0.01690,0.01799,-6.1
+kOmegaSST,100000,,33,1.911,0.01644,0.01799,-8.6
+kOmegaSST,100000,"fixed omega at wall, y+ 2",33,1.929,0.01675,0.01799,-6.9
+kOmegaSST,500000,,58,0.100,0.01308,0.01313,-0.4
+kOmegaSST,500000,,53,0.198,0.01292,0.01313,-1.6
+kOmegaSST,500000,,44,0.965,0.01222,0.01313,-6.9

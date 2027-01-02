@@ -2462,13 +2462,13 @@ function selectionCard() {
 
 const PRESETS = {
   ke: ['k-epsilon, wall functions', 50, '30 to 300'],
-  sstLow: ['k-omega SST, resolved wall', 1, 'about 1'],
+  sstLow: ['k-omega SST, resolved wall', 0.2, '0.2 or less'],
   sstWF: ['k-omega SST, wall functions', 50, '30 to 300'],
-  kwLow: ['k-omega, resolved wall', 1, 'about 1'],
+  kwLow: ['k-omega, resolved wall', 0.2, '0.2 or less'],
   keLow: ['low-Re k-epsilon, resolved wall', 1, 'about 1'],
   custom: ['custom y+', 30, 'your choice']
 };
-const wall = { model: 'sstLow', resolve: 'velocity', Pr: 0.71, Sc: 1, yPlus: 1, flow: 'duct', U: 1, nu: 1.5e-5, L: 1, ratio: 1.2, maxSize: 0, at: 'auto' };
+const wall = { model: 'sstLow', resolve: 'velocity', Pr: 0.71, Sc: 1, yPlus: 0.2, flow: 'duct', U: 1, nu: 1.5e-5, L: 1, ratio: 1.2, maxSize: 0, at: 'auto' };
 try { Object.assign(wall, JSON.parse(localStorage.getItem(KEY + '-wall') || '{}')); } catch (e) { /* defaults */ }
 if (!PRESETS[wall.model]) wall.model = 'sstLow';
 
@@ -2494,7 +2494,7 @@ function wallCard() {
       ? `Re = ${Math.round(r.Re)}: treated as laminar (10 cells across the thinnest layer). `
       : `Re = ${r.Re.toExponential(2)}. `) + `First cell height about ${r.height.toExponential(3)} m.` +
       (r.factor < 1 ? ` Thinned by ${r.factor.toFixed(3)} for heat or species.` : '') +
-      (r.wallFunctions && wall.resolve !== 'velocity' ? ' With wall functions, Pr and Sc do not change the cell; use y+ about 1 to resolve those layers.' : '')));
+      (r.wallFunctions && wall.resolve !== 'velocity' ? ' With wall functions, Pr and Sc do not change the cell; choose a resolved-wall approach to resolve those layers.' : '')));
     const k = sel && sel.type === 'edge' && sel.keys.length === 1 ? sel.keys[0] : null;
     if (!k) kids.push(el('p', { className: 'note' }, 'Select one edge that runs away from a wall, then apply.'));
     else {
@@ -2515,6 +2515,7 @@ function wallCard() {
       }
     }
   }
+  if (wall.model === 'sstLow' || wall.model === 'kwLow') kids.push(el('p', { className: 'note' }, 'In pipe tests on OpenFOAM v1912, k-omega friction was about 6 to 7 % low with y+ 1 and within 2 % with y+ 0.2.'));
   kids.push(el('p', { className: 'note' }, 'A flat-plate or pipe estimate. Check the real y+ after solving.'));
   return card('Near-wall sizing (y+)', ...kids);
 }

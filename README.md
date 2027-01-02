@@ -59,6 +59,8 @@ Rotate the extruded or wedge mesh, coloured by patch. Depth can be exaggerated; 
 Pick an approach (k-epsilon or k-omega SST with wall functions, or resolved-wall), give U, nu and a Reynolds length,
 select an edge running away from a wall and apply. The first cell height is `2 y+ nu / u_tau` (y+ at the cell centre), with
 `Cf` from `0.027 Re^-1/7` (external flat plate) or the Petukhov correlation (internal). These are estimates: check `yPlus` after solving.
+For k-omega and SST on resolved walls the default is y+ 0.2: in pipe tests on OpenFOAM v1912, y+ 1 gave friction about
+6 to 7 % low ([details](docs/verification.md)).
 The turbulence model itself is set in your case files, not in `blockMeshDict`.
 
 ## Chemical engineering features
@@ -71,7 +73,7 @@ The turbulence model itself is set in your case files, not in `blockMeshDict`.
 - Not included: reaction kinetics, thermophysical properties, `controlDict`/`fvSchemes`/`fvSolution`, boundary fields for multi-region cases.
 
 ## Verification (openfoam.com v1912 and v2412)
-A test kit (`node test/kit.js outDir`, then `bash Allrun.sh`) runs the mesh cases. An earlier 21-case version passed on both; cases added since have run on v1912 only. Solver benchmarks and their results, including one that fails, are in [docs/verification.md](docs/verification.md). Conjugate heat is not yet verified.
+A test kit (`node test/kit.js outDir`, then `bash Allrun.sh`) runs the mesh cases. An earlier 21-case version passed on both; cases added since have run on v1912 only. Solver benchmarks and their results, including a note on the y+ that k-omega needs, are in [docs/verification.md](docs/verification.md). Conjugate heat is not yet verified.
 
 `node test/run.js` (mesh cases) and `node test/chem.js` (features). In the porous test the solver pressure drop is 2.8% below Ergun
 on the coarse example mesh and 0.7% below with the mesh refined 4x.

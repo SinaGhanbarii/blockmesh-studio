@@ -153,7 +153,7 @@ function turbulentPipe(label, model, second, yPlus) {
 }
 
 for (const job of [cavity, laminarPipe,
-  () => turbulentPipe('sst', 'kOmegaSST', 'omega', 1),
+  () => turbulentPipe('sst', 'kOmegaSST', 'omega', 0.2),
   () => turbulentPipe('keps', 'kEpsilon', 'epsilon', 50)]) {
   try { job(); } catch (e) { results.push(false); console.log('FAIL  could not run:', e.message.split('\n')[0]); }
 }
